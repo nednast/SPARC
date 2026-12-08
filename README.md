@@ -29,6 +29,8 @@ Ce projet modélise une **réaction chimique bimoléculaire** à l'échelle des 
 
 **Question étudiée :** dans quelles conditions une description microscopique et stochastique (particules individuelles) retrouve-t-elle les lois macroscopiques déterministes (loi d'action de masse, équations de réaction-diffusion), et que se passe-t-il quand ces conditions ne sont plus réunies (faible nombre de particules, réactifs initialement séparés, réactions non linéaires) ?
 
+En complément du modèle brownien, un **second modèle microscopique** a été ajouté à la demande de l'enseignant : un **gaz de particules avec chocs élastiques** (mouvement balistique entre les chocs, réaction par fusion qui conserve la quantité de mouvement). Les deux modèles sont comparés dans les mêmes conditions (voir [Modèle 2](#modèle-2--gaz-avec-chocs-élastiques)).
+
 ---
 
 ## 2. Modèle
@@ -69,6 +71,26 @@ Le projet est construit en quatre couches successives, chacune s'appuyant sur la
 
 - Comparaison du comportement à petit N (20 à 50 particules : fluctuations importantes, extinction possible d'une espèce) et à grand N (plusieurs milliers : convergence vers la solution déterministe).
 
+### Modèle 2 — Gaz avec chocs élastiques
+
+Version supplémentaire demandée par l'enseignant (le modèle brownien ci-dessus reste la référence). Code : `src/gaz.py`.
+
+- **État :** en plus des positions et des espèces, chaque particule a une **masse** (unités réduites : 1 u = masse de A ; m_A = m_B = 1 u, m_C = m_A + m_B) et une **vitesse** (µm/s). Les particules sont des disques de rayon a.
+- **Température :** les vitesses initiales suivent la loi de **Maxwell-Boltzmann** : chaque composante est tirée selon 𝒩(0, √(k_B·T/m)). On ne manipule que le produit k_B·T (u·µm²/s²). En 2D, l'énergie cinétique moyenne par particule vaut k_B·T.
+- **Mouvement :** balistique entre les chocs, x(t + dt) = x(t) + v·dt.
+- **Parois :** réflexion spéculaire, la composante normale de la vitesse change de signe. L'énergie cinétique est conservée, la quantité de mouvement ne l'est pas. Les parois agissent sur le centre des particules.
+- **Chocs élastiques** entre deux particules dont les centres sont à moins de 2a (toutes les paires, sauf A-B qui réagit) : seules les composantes des vitesses selon l'axe n des centres changent,
+
+  v_i' = v_i − 2·m_j/(m_i + m_j)·u·n,  v_j' = v_j + 2·m_i/(m_i + m_j)·u·n,  u = (v_i − v_j)·n,
+
+  ce qui conserve la quantité de mouvement et l'énergie cinétique. Le choc n'est appliqué que si les particules se rapprochent (u > 0). Avec un pas de temps fixe, une paire est détectée avec un léger recouvrement : les deux disques sont écartés le long de n jusqu'à 2a, sans déplacer le centre de masse de la paire.
+- **Réaction A + B → C** pour une paire à distance < R_action (le même rayon r_c que le modèle brownien, avec r_c ≥ 2a), avec la probabilité p par pas (p = 1 : règle du cahier des charges). Choc totalement inélastique : m_C = m_A + m_B, v_C = (m_A·v_A + m_B·v_B)/m_C (quantité de mouvement conservée), C placé au barycentre. L'énergie cinétique perdue, ½·μ·|v_A − v_B|² avec μ = m_A·m_B/m_C, est comptabilisée : le gaz **se refroidit** au cours de la réaction.
+- **Détection des paires** (chocs et réaction) : la grille de cellules de `detect_collisions`, coût à peu près proportionnel à N. Un pas avec 10 000 particules prend environ 6 ms.
+- **Théorie :**
+  - p = 1, théorie des collisions en 2D : k = 2·R_action·√(π·k_B·T/(2μ)) (`theory.collision_rate_constant`) ;
+  - p petit, régime limité par la réaction : k = p·π·(R_action² − 4a²)/dt (`theory.rate_constant_gaz`). Deux particules ne peuvent pas être à moins de 2a l'une de l'autre : seule la couronne 2a < d < R_action peut réagir, contre tout le disque πR² dans le modèle brownien.
+- **Correspondance avec le modèle brownien :** on mesure le coefficient de diffusion effectif D_eff du gaz sans réaction (pente de ⟨r²⟩ = 4·D_eff·t aux temps longs) et on l'utilise comme D du modèle brownien. Aux grandes échelles, les deux modèles transportent alors la matière à la même vitesse.
+
 ---
 
 ## 3. Structure du dépôt
@@ -82,6 +104,7 @@ SPARC/
 │   ├── config.py          # paramètres globaux et graine aléatoire (SEED)
 │   ├── particles.py       # initialisation des particules, déplacement brownien, conditions aux limites
 │   ├── reactions.py       # détection des collisions et règles de réaction
+│   ├── gaz.py             # modèle 2 : vitesses, masses, chocs élastiques, réaction par fusion
 │   ├── theory.py          # équations différentielles de champ moyen (solve_ivp), formules théoriques
 │   ├── analysis.py        # comptage des espèces, profils de densité, suivi du front, tracés
 │   └── run_simulation.py  # point d'entrée : boucle temporelle et sauvegarde des résultats
@@ -215,6 +238,58 @@ python src/run_simulation.py --animation separe --pas 25000 --video figures/tmp_
 - `--video` enregistre l'animation au lieu de l'afficher : un `.mp4` nécessite [ffmpeg](https://ffmpeg.org/) installé, un `.gif` fonctionne partout. Un nom en `figures/tmp_*` reste hors de git ;
 - les autres paramètres (D, dt, r_c, p, N_A, N_B, SEED) sont ceux de `src/config.py`. La fenêtre utilise le backend Tk de matplotlib, fourni avec Python (sous Linux : paquet `python3-tk` si besoin).
 
+#### Modèle 2 : gaz avec chocs élastiques
+
+Tests unitaires du module (Maxwell-Boltzmann, parois, chocs calculés à la main, thermalisation, fréquence des chocs, réaction calculée à la main) :
+
+```bash
+python src/gaz.py
+```
+
+Simulation de référence, réactifs mélangés :
+
+```bash
+python src/run_simulation.py --gaz
+```
+
+- N_A = N_B = 500, boîte 100 × 100 µm, k_B·T = 100 u·µm²/s², a = 0.5 µm, R_action = r_c = 2 µm, p = 1, 300 pas (3 s simulées) ;
+- vérifie le confinement, la conservation de la matière et de la masse, et le **bilan d'énergie** (énergie cinétique + énergie dissipée par les réactions = énergie initiale) ;
+- compare N_A(t) à la théorie des collisions, avec k(t) calculé à partir de la température mesurée des réactifs ;
+- écrit `resultats/populations_gaz.csv`, `resultats/energie_gaz.csv` (k_B·T, énergie, énergie dissipée, k au cours du temps) et `figures/tmp_populations_gaz.png`.
+
+Réactifs séparés, comparés aux réactifs mélangés dans la même boîte :
+
+```bash
+python src/run_simulation.py --gaz separe
+```
+
+- boîte 300 × 100 µm, N_A = 750 (moitié gauche) et N_B = 375 (moitié droite), comme la couche 2 ; mêmes nombres et même graine en version mélangée ; 5000 pas (50 s) ;
+- écrit `resultats/populations_gaz_separe.csv`, `resultats/populations_gaz_melange_rect.csv`, `figures/tmp_comparaison_C_gaz.png` (N_C(t) des deux conditions initiales) et `figures/tmp_profils_gaz_separe.png` (profils de concentration à t = 0, 5, 20 et 50 s).
+
+Comparaison du modèle brownien et du modèle gaz :
+
+```bash
+python src/run_simulation.py --comparaison
+```
+
+- mesure D_eff du gaz à 0.1 µm⁻² (réactifs mélangés) et à 0.0375 µm⁻² (réactifs séparés) : 10 000 particules, 10 s ; figure `figures/tmp_msd_gaz.png` ;
+- réactifs mélangés, p = 0.001 (5000 pas) et p = 1 (300 pas) : 5 simulations par modèle ; k ajusté sur chaque simulation par une droite 1/N_A = 1/N_A(0) + (k/L²)·t (`analysis.fit_rate_constant`), comparé à la théorie de chaque modèle ;
+- réactifs séparés, p = 1, 50 s : N_C(t) des deux modèles et exposant α de N_C ∝ t^α, ajusté entre 2 et 20 s ;
+- écrit `resultats/diffusion_gaz.csv`, `resultats/comparaison_modeles.csv` et `figures/tmp_comparaison_modeles_*.png`. Paramètres dans `src/config.py` (`N_MSD`, `DUREE_MSD`, `P_COMPARAISON`, `N_RUNS_COMPARAISON`).
+
+Animation en temps réel du modèle gaz, ou des deux modèles côte à côte :
+
+```bash
+python src/run_simulation.py --animation uniforme --modele gaz
+python src/run_simulation.py --animation separe --modele les-deux
+python src/run_simulation.py --animation uniforme --modele les-deux --p 0.001
+python src/run_simulation.py --animation separe --modele les-deux --pas 5000 --video figures/tmp_animation_comparaison.gif
+```
+
+- `--modele` : `brownien` (défaut, comportement d'origine), `gaz` ou `les-deux`. Avec `les-deux`, les deux modèles partent des **mêmes positions initiales**, avec les mêmes r_c, p et dt : côte à côte pour la boîte carrée, l'un au-dessus de l'autre pour la boîte 300 × 100 µm ;
+- `--p` : probabilité de réaction par pas. Défaut : 0.001 pour le brownien seul, 1 pour le gaz et pour les deux modèles ;
+- `--D` : coefficient de diffusion du modèle brownien (µm²/s). Avec `les-deux`, il vaut par défaut le D_eff du gaz, mesuré à la même densité avant l'ouverture de la fenêtre (environ 5 s d'attente) ; `--D 28.3` (boîte carrée) ou `--D 79.5` (boîte 300 × 100 µm) évite cette mesure.
+
 *(à compléter : options de ligne de commande, choix de la couche à simuler, scripts de génération de chaque figure)*
 
 ### Temps d'exécution typique
@@ -231,6 +306,10 @@ python src/run_simulation.py --animation separe --pas 25000 --video figures/tmp_
 | Vidéo de l'animation (`--animation separe --video ….mp4`) | N_A = N_B = 500 (ancienne initialisation par tiers), 3000 pas (301 images) | ≈ 35 s, mesuré sous Linux, Python 3.14, AMD Ryzen 7 5700U |
 | Couche 2, profils de concentration (`--couche2`) | N_A = 750, N_B = 375, 25 000 pas, profils tous les 500 pas | ≈ 17 s, mesuré sous Linux, Python 3.14, AMD Ryzen 7 5700U |
 | Couche 2, front de réaction | *à définir* | *à mesurer* |
+| Tests du modèle gaz (`python src/gaz.py`) | dont 5000 pas avec chocs, N = 1000 | ≈ 5 s, mesuré sous Windows 11, Python 3.13, Intel Core Ultra 5 235 |
+| Modèle gaz, réactifs mélangés (`--gaz`) | N_A = N_B = 500, 300 pas | ≈ 0.2 s, même machine |
+| Modèle gaz, réactifs séparés et mélangés (`--gaz separe`) | N_A = 750, N_B = 375, 2 × 5000 pas | ≈ 6 s, même machine |
+| Comparaison brownien / gaz (`--comparaison`) | mesures de D_eff (N = 10 000) puis 3 cas × 2 modèles × 5 simulations | ≈ 62 s, même machine |
 
 Temps mesurés sous Windows 11, Python 3.14 *(à compléter : processeur de la machine)*, avec l'ancienne détection naïve des collisions, dont le coût par pas croît comme N_A × N_B. Depuis, `detect_collisions` utilise une grille de cellules de côté r_c (coût à peu près proportionnel à N) et donne exactement les mêmes paires : les résultats sont inchangés, les durées sont plus courtes *(à re-mesurer)*.
 
@@ -262,6 +341,20 @@ Unités retenues dans tout le code (définies dans `src/config.py`) : **longueur
 | k_rev | constante de la réaction inverse | 1/s | *(issue #15)* |
 | SEED | graine du générateur aléatoire | — | 42 |
 
+Paramètres du modèle 2 (gaz). La masse est en unités réduites u (1 u = masse d'une particule A), l'énergie en u·µm²/s².
+
+| Symbole | Signification | Unité | Valeur actuelle |
+|---|---|---|---|
+| m_A, m_B | masses des particules A et B (m_C = m_A + m_B) | u | 1, 1 |
+| k_B·T | énergie thermique (écart-type de chaque composante de vitesse : √(k_B·T/m) = 10 µm/s) | u·µm²/s² | 100 |
+| a | rayon des particules (contact à 2a) | µm | 0.5 |
+| R_action | rayon d'action de la réaction (= r_c du modèle brownien) | µm | 2 |
+| p | probabilité de réaction par pas d'une paire à distance < R_action | — | 1 |
+| dt | pas de temps (déplacement moyen par pas ≈ 0.13 µm, petit devant 2a) | s | 0.01 |
+| n_steps | pas de la simulation de référence (mélangés / séparés) | — | 300 (3 s) / 5000 (50 s) |
+| k | p = 1 : 2·R·√(π·k_B·T/(2μ)) ; p petit : p·π·(R² − 4a²)/dt | µm²/s | 70.9 ; 0.942 pour p = 0.001 |
+| D_eff | coefficient de diffusion effectif mesuré, à 0.1 / 0.0375 µm⁻² | µm²/s | 28.3 / 79.5 |
+
 ---
 
 ## 8. Figures du rapport
@@ -275,7 +368,15 @@ Unités retenues dans tout le code (définies dans `src/config.py`) : **longueur
 | 3 | Convergence en dt (`fig_convergence_dt.png`) | `python src/run_simulation.py --convergence` | N_A = N_B = 500, L = 100 µm, D = 10 µm²/s, r_c = 2 µm, dt = 0.01 / 0.005 / 0.0025 s avec p = 0.001 / 0.0005 / 0.00025 (k = 1.257 µm²/s), 50 s simulées, 10 simulations par dt, SEED = 42 |
 | 4 | Convergence en N (`fig_convergence_N.png`) | `python src/run_simulation.py --convergence` | N = N_A + N_B = 200 / 500 / 1000 / 2000, [A]₀ = [B]₀ = 0.05 µm⁻² (L = 44.7 / 70.7 / 100 / 141.4 µm), D = 10 µm²/s, dt = 0.01 s, r_c = 2 µm, p = 0.001, 50 s simulées, 40 / 20 / 10 / 10 simulations, SEED = 42 |
 | 5 | Limitation par la diffusion (`fig_diffusion.png`) | `python src/run_simulation.py --diffusion` | D = 2.5 / 5 / 10 / 20 / 40 µm²/s, N_A = N_B = 5000, L = 316 µm, dt = 0.01 s, r_c = 2 µm, p = 0.001, k = 1.257 µm²/s, 50 s simulées, 10 simulations par D, SEED = 42 |
+| *(à numéroter)* | Modèle gaz : populations vs théorie des collisions (brouillon `tmp_populations_gaz.png`) | `python src/run_simulation.py --gaz` | N_A = N_B = 500, L = 100 µm, k_B·T = 100 u·µm²/s², m_A = m_B = 1 u, a = 0.5 µm, R_action = 2 µm, p = 1, dt = 0.01 s, 300 pas, SEED = 42 |
+| *(à numéroter)* | Modèle gaz : N_C(t), réactifs mélangés vs séparés (brouillon `tmp_comparaison_C_gaz.png`) | `python src/run_simulation.py --gaz separe` | N_A = 750, N_B = 375, 300 × 100 µm, k_B·T = 100 u·µm²/s², a = 0.5 µm, R_action = 2 µm, p = 1, dt = 0.01 s, 5000 pas, SEED = 42 |
+| *(à numéroter)* | Modèle gaz : profils de concentration, réactifs séparés (brouillon `tmp_profils_gaz_separe.png`) | `python src/run_simulation.py --gaz separe` | mêmes paramètres, tranches de 5 µm, t = 0 / 5 / 20 / 50 s |
+| *(à numéroter)* | Déplacement quadratique moyen du gaz, mesure de D_eff (brouillon `tmp_msd_gaz.png`) | `python src/run_simulation.py --comparaison` | N = 10 000, densités 0.1 et 0.0375 µm⁻², k_B·T = 100 u·µm²/s², a = 0.5 µm, dt = 0.01 s, 10 s après 2 s de mise en équilibre, SEED = 42 |
+| *(à numéroter)* | Brownien vs gaz, réactifs mélangés (brouillons `tmp_comparaison_modeles_melanges_p=0.001.png`, `…_p=1.png`) | `python src/run_simulation.py --comparaison` | N_A = N_B = 500, L = 100 µm, r_c = 2 µm, dt = 0.01 s, D_brownien = D_eff = 28.3 µm²/s, p = 0.001 (50 s) et p = 1 (3 s), moyenne de 5 simulations par modèle, SEED = 42 |
+| *(à numéroter)* | Brownien vs gaz, réactifs séparés (brouillon `tmp_comparaison_modeles_separes.png`) | `python src/run_simulation.py --comparaison` | N_A = 750, N_B = 375, 300 × 100 µm, r_c = 2 µm, p = 1, dt = 0.01 s, D_brownien = D_eff = 79.5 µm²/s, 50 s, moyenne de 5 simulations par modèle, SEED = 42 |
 | … | | | |
+
+Les figures du modèle gaz sont encore des brouillons (`tmp_*`, ignorés par git) : à renommer en `fig_*` dans le code une fois choisies pour le rapport.
 
 ---
 
@@ -340,6 +441,55 @@ Variation de p à k·t_final constant (même avancement final prédit, N_A théo
 Pour la configuration de référence (D = 10 µm²/s), l'écart dû à la diffusion (+2.6 % ± 0.3 %) est du même ordre que celui dû au bord (+1.3 % pour L = 100 µm).
 
 Données brutes : `resultats/diffusion.csv` et `resultats/diffusion_p.csv`. Figure : `figures/fig_diffusion.png` (étude en D seulement).
+
+### Modèle 2 (gaz) : vérifications
+
+Tests de `python src/gaz.py` et de `--gaz` / `--gaz separe` (SEED = 42) :
+
+| Vérification | Attendu | Mesuré |
+|---|---|---|
+| Maxwell-Boltzmann, 10 000 particules : k_B·T mesuré | 100 (± 1 % de bruit statistique) | 101.05 (écart 1.05 %) |
+| Vitesse moyenne | √(π·k_B·T/(2m)) = 12.53 µm/s | 12.61 µm/s (écart 0.6 %) |
+| Parois seules, 5000 pas : énergie cinétique | conservée | écart relatif 0 ; quantité de mouvement non conservée, comme prévu |
+| Choc frontal, masses 1 et 2, cible immobile | v' = −10/3 et +20/3 µm/s | identique |
+| Choc oblique, masses 1 et 3 | quantité de mouvement, énergie et composantes tangentielles conservées | écarts 9·10⁻¹⁶ et 3·10⁻¹⁴ |
+| Thermalisation (masses 1 et 2, départ à vitesse de norme unique) : E_c(A)/E_c(B) | 1 (équipartition), départ 0.50 | 1.006 |
+| idem : ⟨v⁴⟩/⟨v²⟩² | 2 (Maxwell en 2D), départ 1.00 | 1.985 |
+| idem : énergie totale après 5000 pas | conservée | écart relatif 9·10⁻¹⁵ |
+| Fréquence des chocs, N = 1000 | 1772 /s (gaz dilué) | 1922 /s (rapport 1.08 ; un gaz à 8 % de surface occupée choque plus souvent qu'un gaz dilué) |
+| Réaction calculée à la main (masses 1 et 2) | C en (1, 0), v_C = (2, 2), 51 u·µm²/s² dissipés | identique |
+| Conservation N_A + N_C, N_B + N_C, masse totale (`--gaz`, `--gaz separe`) | écart 0 | 0 |
+| Bilan d'énergie : E_c + énergie dissipée = E_c(0) | écart 0 | ≤ 1.4·10⁻¹⁵ |
+
+Observations (`--gaz`, p = 1) :
+
+- **Refroidissement :** 54 % de l'énergie cinétique est dissipée en 3 s ; k_B·T des réactifs passe de 99 à 62 u·µm²/s², donc k(T) de 70.5 à 55.9 µm²/s.
+- **Écart au champ moyen :** même avec k(T) calculé à partir de la température mesurée, la simulation réagit 10 à 25 % moins vite que la théorie des collisions (écart quadratique de 20 % sur N_A). Ce n'est dû ni à dt (même écart à dt/4), ni à la loi des vitesses (même écart avec ⟨|v_rel|⟩ mesuré sur les réactifs restants), ni aux chocs élastiques (l'écart existe aussi sans chocs). Autour d'un A, la densité de B qui se dirigent vers lui à une distance de R à 1.5R n'est que 0.75 à 0.95 fois la densité moyenne : A et B voisins sont anti-corrélés, alors que la loi d'action de masse suppose des positions indépendantes *(référence bibliographique à trouver)*.
+- **Premier pas :** les paires placées à distance < R_action dès t = 0 réagissent toutes au premier pas (174 réactions sur 500 A). La comparaison à la théorie commence donc à t = dt.
+- **Réactifs séparés :** aucune réaction au premier pas ; N_C = 11 / 120 / 291 à t = 1 / 10 / 50 s, contre 284 / 374 / 375 en mélangés (réaction terminée vers 5 s).
+
+### Comparaison brownien / gaz
+
+`python src/run_simulation.py --comparaison`, 5 simulations par modèle et par cas. D du brownien = D_eff mesuré du gaz : 28.3 µm²/s à 0.1 µm⁻², 79.5 µm²/s à 0.0375 µm⁻².
+
+| Cas | Modèle | k ajusté (µm²/s) | Théorie (µm²/s) | Rapport |
+|---|---|---|---|---|
+| Mélangés, p = 0.001 | brownien | 1.20 ± 0.04 | 1.24 (p·π·r_c²/dt × bord) | 0.97 |
+| | gaz | 0.942 ± 0.022 | 0.927 (p·π·(R² − 4a²)/dt × bord) | 1.02 |
+| Mélangés, p = 1 | brownien | 84 ± 19 | pas de formule (limité par la diffusion) | — |
+| | gaz | 45 ± 3 | 70.9 (théorie des collisions à T initiale) | 0.64 |
+
+| Réactifs séparés, p = 1 | N_C(1 s) | N_C(10 s) | N_C(50 s) | Exposant α (N_C ∝ t^α, 2 à 20 s) |
+|---|---|---|---|---|
+| brownien | 33 | 104 | 243 | 0.52 |
+| gaz | 11 | 110 | 293 | 0.82 |
+
+- **Régime limité par la réaction (p petit) :** chaque modèle suit sa propre loi d'action de masse à 3 % près. Le gaz réagit 22 % moins vite que le brownien, comme prévu : seule la couronne 2a < d < R peut réagir, soit (R² − 4a²)/R² = 3/4 de la surface.
+- **Régime limité par le transport (p = 1) :** les deux modèles s'écartent de la loi d'action de masse à k constant (diffusion pour le brownien ; refroidissement et anti-corrélations A-B pour le gaz). Ce k ajusté est une moyenne sur une courbe qui n'est pas une droite.
+- **Réactifs séparés :** le brownien retrouve N_C ∝ √t (α = 0.52), cohérent avec Gálfi et Rácz. Pour le gaz, α = 0.82 sur la même fenêtre. Hypothèse *(à vérifier)* : jusqu'à environ 10 µm (libre parcours moyen), le mouvement est encore balistique et non diffusif. Si c'est le cas, α devrait tendre vers 0.5 sur une fenêtre plus tardive.
+- **Limites :** D_eff à 0.0375 µm⁻² n'est pas tout à fait stabilisé au bout de 10 s (⟨r²⟩ encore un peu courbé) ; D_eff est mesuré sans réaction, alors que la réaction refroidit le gaz et crée des C plus lourds ; 5 simulations seulement (± 23 % sur k du brownien à p = 1).
+
+Données brutes : `resultats/comparaison_modeles.csv`, `resultats/diffusion_gaz.csv`.
 
 ---
 
