@@ -51,6 +51,43 @@ def rate_constant(p, r_c, dt):
     return p * np.pi * r_c ** 2 / dt
 
 
+def collision_rate_constant(r_action, k_b_t, m_a, m_b):
+    """
+    Constante de vitesse k du modèle gaz (gaz.py) quand toute paire A-B qui arrive à
+    distance r_action réagit (p = 1) : théorie des collisions en 2D.
+
+    Raisonnement :
+    - dans le référentiel d'une particule B, une particule A arrive avec la vitesse relative
+      v_rel ; elle réagit si sa trajectoire passe à moins de r_action du centre de B, donc si
+      elle se trouve dans une bande de largeur 2·r_action ;
+    - par unité de temps, B « balaie » la surface 2·r_action·|v_rel|, qui contient en
+      moyenne [A]·2·r_action·<|v_rel|> particules A. D'où d[B]/dt = -2·r_action·<|v_rel|>·[A]·[B] ;
+    - à l'équilibre de Maxwell-Boltzmann, v_rel suit elle-même une loi de Maxwell avec la
+      masse réduite μ = m_a·m_b / (m_a + m_b), dont la norme moyenne en 2D vaut sqrt(π·k_B·T / (2μ)).
+    Donc k = 2·r_action·sqrt(π·k_B·T / (2μ)).
+
+    Hypothèses : gaz dilué, vitesses de Maxwell-Boltzmann à la température T, paires qui
+    arrivent de loin (les paires placées à distance < r_action dès t = 0 ne sont pas comptées :
+    elles réagissent toutes au premier pas).
+
+    Paramètres
+    ----------
+    r_action : float
+        Rayon d'action (µm).
+    k_b_t : float
+        Énergie thermique k_B·T (u·µm²/s²).
+    m_a, m_b : float
+        Masses des particules A et B (u).
+
+    Retour
+    ------
+    float
+        Constante de vitesse k (µm²/s).
+    """
+    mu = m_a * m_b / (m_a + m_b)  # masse réduite (u)
+    return 2 * r_action * np.sqrt(np.pi * k_b_t / (2 * mu))
+
+
 def border_factor(r_c, L):
     """
     Correction de bord de k : nombre réel de paires en collision / nombre sans paroi.

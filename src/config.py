@@ -86,3 +86,9 @@ RAYON_PARTICULE = 0.5  # rayon d'une particule du gaz (µm) : deux particules se
                        # Le déplacement relatif d'une paire par pas (≈ 0.18 µm en moyenne) reste petit
                        # devant 2a : une paire ne peut pas se traverser sans être détectée.
                        # Fraction de surface occupée avec 1000 particules dans 100 x 100 µm : ≈ 8 %
+# Réaction dans le modèle gaz : rayon d'action R_C (le même que pour le modèle brownien), qui doit
+# être >= 2·RAYON_PARTICULE, sinon A et B rebondiraient l'un sur l'autre avant de pouvoir réagir.
+P_GAZ = 1.0     # probabilité de réaction par pas d'une paire A-B à distance < R_C (sans unité).
+                # 1 : règle du cahier des charges, toute paire qui entre dans le rayon d'action réagit
+N_STEPS_GAZ = 300  # pas de la simulation de référence du gaz (3 s simulées) : avec p = 1, le temps
+                   # de demi-réaction 1 / (k·[A]₀) vaut environ 0.3 s (k ≈ 71 µm²/s, voir theory.py)

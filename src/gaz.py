@@ -11,13 +11,15 @@ cinétique est conservée, la quantité de mouvement totale ne l'est pas.
 Les particules sont des disques de rayon a : deux particules dont les centres sont à distance
 < 2a se choquent élastiquement (quantité de mouvement et énergie cinétique conservées).
 Les parois agissent sur le centre des particules : le centre reste dans [0, Lx] x [0, Ly].
-Étape suivante (pas encore ici) : réaction A + B → C.
+Réaction A + B → C : une paire A-B à distance < r_action fusionne (choc totalement inélastique,
+quantité de mouvement conservée, énergie cinétique non conservée). Toutes les particules,
+C compris, ont le même rayon a.
 """
 
 import numpy as np
 
 from config import A, B, C, M_A, M_B
-from reactions import detect_collisions
+from reactions import detect_collisions, react
 
 MASSES_ESPECES = {A: M_A, B: M_B, C: M_A + M_B}  # masse de chaque espèce (u)
 
@@ -264,6 +266,110 @@ def step_gaz_chocs(positions, vitesses, masses, dt, L, rayon):
     return positions, vitesses, n_chocs
 
 
+def reaction_step_gaz(positions, vitesses, masses, labels, r_action, p, rng):
+    """
+    Réaction A + B → C dans le modèle gaz : fusion des paires A-B à distance < r_action.
+
+    La détection et le tirage (probabilité p, au plus une réaction par particule) sont ceux
+    du modèle brownien (reactions.detect_collisions et reactions.react). Pour chaque paire
+    qui réagit, la particule C qui remplace A et B a :
+        masse    m_C = m_A + m_B
+        vitesse  v_C = (m_A·v_A + m_B·v_B) / m_C        (quantité de mouvement conservée)
+        position x_C = (m_A·x_A + m_B·x_B) / m_C        (barycentre, donc dans la boîte)
+    Énergie cinétique perdue par la paire (chaleur de la réaction, non suivie) :
+        ½·m_A|v_A|² + ½·m_B|v_B|² - ½·m_C|v_C|² = ½·μ·|v_A - v_B|²,  μ = m_A·m_B / m_C.
+    Comme dans reactions.reaction_step, la case de A devient C et celle de B est supprimée.
+
+    Remarque : le cahier des charges écrit « distance <= R_action », detect_collisions teste
+    « < r_c ». Pour des positions réelles, l'égalité exacte n'arrive jamais : c'est la même règle.
+
+    Paramètres
+    ----------
+    positions : ndarray (N, 2)
+        Positions (µm).
+    vitesses : ndarray (N, 2)
+        Vitesses (µm/s).
+    masses : ndarray (N,)
+        Masses (u).
+    labels : ndarray (N,)
+        Espèces (A, B ou C).
+    r_action : float
+        Rayon d'action (µm).
+    p : float
+        Probabilité de réaction par pas d'une paire A-B à distance < r_action (1 : toujours).
+    rng : numpy.random.Generator
+        Générateur aléatoire (utilisé même avec p = 1, pour l'ordre de traitement des paires).
+
+    Retour
+    ------
+    positions, vitesses, masses, labels : état après la réaction (N - n_reactions lignes).
+    n_reactions : int
+        Nombre de réactions.
+    energie_dissipee : float
+        Énergie cinétique perdue par l'ensemble des réactions (u·µm²/s²).
+    """
+    indices_A = np.flatnonzero(labels == A)  # indices globaux des particules A
+    indices_B = np.flatnonzero(labels == B)
+    paires = detect_collisions(positions[indices_A], positions[indices_B], r_action)
+    reactions = react(paires, p, rng)
+    if len(reactions) == 0:
+        return positions, vitesses, masses, labels, 0, 0.0
+
+    ga = indices_A[reactions[:, 0]]  # indices globaux des A qui réagissent
+    gb = indices_B[reactions[:, 1]]  # et des B associés
+    m_a, m_b = masses[ga][:, None], masses[gb][:, None]  # (n_reactions, 1) : pour multiplier des (n, 2)
+    m_c = m_a + m_b
+    v_c = (m_a * vitesses[ga] + m_b * vitesses[gb]) / m_c
+    x_c = (m_a * positions[ga] + m_b * positions[gb]) / m_c
+    energie_avant = kinetic_energy(masses[ga], vitesses[ga]) + kinetic_energy(masses[gb], vitesses[gb])
+    energie_dissipee = energie_avant - kinetic_energy(m_c[:, 0], v_c)
+
+    positions, vitesses, masses, labels = positions.copy(), vitesses.copy(), masses.copy(), labels.copy()
+    positions[ga], vitesses[ga], masses[ga], labels[ga] = x_c, v_c, m_c[:, 0], C
+    garder = np.ones(len(labels), dtype=bool)
+    garder[gb] = False
+    return (positions[garder], vitesses[garder], masses[garder], labels[garder],
+            len(reactions), energie_dissipee)
+
+
+def step_gaz_reaction(positions, vitesses, masses, labels, dt, L, rayon, r_action, p, rng):
+    """
+    Un pas de temps complet du modèle gaz : réaction A + B → C sur l'état courant, puis
+    mouvement balistique, chocs élastiques et parois (step_gaz_chocs).
+
+    Paramètres
+    ----------
+    positions, vitesses, masses, labels : état courant (µm, µm/s, u, codes d'espèces).
+    dt : float
+        Pas de temps (s).
+    L : float ou array-like (2,)
+        Côté de la boîte carrée (µm), ou dimensions (Lx, Ly) d'une boîte rectangulaire (µm).
+    rayon : float
+        Rayon des particules (µm).
+    r_action : float
+        Rayon d'action de la réaction (µm), au moins 2·rayon.
+    p : float
+        Probabilité de réaction par pas d'une paire A-B à distance < r_action.
+    rng : numpy.random.Generator
+        Générateur aléatoire.
+
+    Retour
+    ------
+    positions, vitesses, masses, labels : état après le pas.
+    n_reactions : int
+        Nombre de réactions pendant le pas.
+    energie_dissipee : float
+        Énergie cinétique perdue par les réactions pendant le pas (u·µm²/s²).
+    """
+    if r_action < 2 * rayon:
+        raise ValueError(f"r_action = {r_action} µm < 2·rayon = {2 * rayon} µm : "
+                         "A et B rebondiraient l'un sur l'autre sans jamais réagir.")
+    positions, vitesses, masses, labels, n_reactions, energie_dissipee = reaction_step_gaz(
+        positions, vitesses, masses, labels, r_action, p, rng)
+    positions, vitesses, _ = step_gaz_chocs(positions, vitesses, masses, dt, L, rayon)
+    return positions, vitesses, masses, labels, n_reactions, energie_dissipee
+
+
 def kinetic_energy(masses, vitesses):
     """
     Énergie cinétique totale ½·Σ m·|v|².
@@ -485,5 +591,36 @@ if __name__ == "__main__":
     print(f"Test 10 — fréquence des chocs : {z_mesure:.0f} /s mesurés, {z_theorie:.0f} /s pour un gaz "
           f"dilué (rapport {z_mesure / z_theorie:.2f})")
     assert 0.9 < z_mesure / z_theorie < 1.3
+
+    # ---------------- Réaction A + B → C ----------------
+    # Test 11 — cas calculé à la main, r_action = 2 µm, p = 1 :
+    #   A (m = 1) en (0, 0) à (10, 0) µm/s ; B (m = 2) en (1.5, 0) à (-2, 3) µm/s ; un C isolé en (50, 50)
+    #   -> C (m = 3) en x = (0 + 2·1.5) / 3 = (1, 0), v = ((10, 0) + 2·(-2, 3)) / 3 = (2, 2)
+    #   énergie : avant ½·1·100 + ½·2·13 = 63, après ½·3·8 = 12 -> 51 perdus
+    #             = ½·μ·|v_A - v_B|² = ½·(2/3)·(12² + 3²) = 51
+    pos = np.array([[0.0, 0.0], [1.5, 0.0], [50.0, 50.0]])
+    vit = np.array([[10.0, 0.0], [-2.0, 3.0], [1.0, 1.0]])
+    mas = np.array([1.0, 2.0, 2.0])
+    lab = np.array([A, B, C])
+    pos, vit, mas, lab, n, e_diss = reaction_step_gaz(pos, vit, mas, lab, 2.0, 1.0, rng)
+    print(f"Test 11 — réaction à la main : {n} réaction, labels {lab.tolist()}, masses {mas.tolist()}, "
+          f"positions {pos.tolist()}, vitesses {vit.tolist()}, énergie perdue {e_diss:g} (attendu 51)")
+    assert n == 1 and lab.tolist() == [C, C] and np.allclose(mas, [3, 2])
+    assert np.allclose(pos, [[1, 0], [50, 50]]) and np.allclose(vit, [[2, 2], [1, 1]])
+    assert np.isclose(e_diss, 51)
+
+    # Test 12 — un A à distance < r_action de deux B : une seule réaction, l'autre B reste
+    pos = np.array([[0.0, 0.0], [1.5, 0.0], [-1.5, 0.0]])
+    lab = np.array([A, B, B])
+    _, _, mas, lab, n, _ = reaction_step_gaz(pos, np.zeros((3, 2)), init_masses(lab), lab, 2.0, 1.0, rng)
+    print(f"Test 12 — un A entre deux B : {n} réaction, labels restants {lab.tolist()}")
+    assert n == 1 and sorted(lab.tolist()) == [B, C]
+
+    # Test 13 — refus d'un rayon d'action plus petit que le contact 2a
+    try:
+        step_gaz_reaction(pos, np.zeros((3, 2)), init_masses(lab), lab, DT_GAZ, L_BOITE, 0.5, 0.8, 1.0, rng)
+        raise AssertionError("r_action < 2a aurait dû être refusé")
+    except ValueError as erreur:
+        print(f"Test 13 — r_action = 0.8 µm < 2a = 1 µm refusé : {erreur}")
 
     print("Tous les tests passent.")
