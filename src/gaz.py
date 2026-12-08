@@ -8,12 +8,16 @@ Par rapport au modèle brownien (particles.py), chaque particule porte en plus :
 Entre deux chocs, une particule va en ligne droite à vitesse constante. Sur une paroi,
 la composante normale de sa vitesse change de signe (réflexion spéculaire) : l'énergie
 cinétique est conservée, la quantité de mouvement totale ne l'est pas.
-Étape suivante (pas encore ici) : chocs élastiques entre particules, puis réaction A + B → C.
+Les particules sont des disques de rayon a : deux particules dont les centres sont à distance
+< 2a se choquent élastiquement (quantité de mouvement et énergie cinétique conservées).
+Les parois agissent sur le centre des particules : le centre reste dans [0, Lx] x [0, Ly].
+Étape suivante (pas encore ici) : réaction A + B → C.
 """
 
 import numpy as np
 
 from config import A, B, C, M_A, M_B
+from reactions import detect_collisions
 
 MASSES_ESPECES = {A: M_A, B: M_B, C: M_A + M_B}  # masse de chaque espèce (u)
 
@@ -130,6 +134,136 @@ def step_gaz(positions, vitesses, dt, L):
     return reflect_walls(positions + vitesses * dt, vitesses, L)
 
 
+def detect_contacts(positions, rayon):
+    """
+    Renvoie les paires de particules qui se touchent : distance entre centres < 2·rayon.
+
+    On réutilise la grille de cellules de reactions.detect_collisions en cherchant les
+    paires entre le nuage et lui-même. Elle renvoie alors chaque paire deux fois ([i, j] et
+    [j, i]) ainsi que les paires [i, i] (distance nulle) : on ne garde que les paires i < j.
+
+    Paramètres
+    ----------
+    positions : ndarray (N, 2)
+        Positions (µm).
+    rayon : float
+        Rayon des particules (µm).
+
+    Retour
+    ------
+    ndarray (n_paires, 2) d'entiers
+        Paires [i, j] avec i < j, triées par i puis par j.
+    """
+    paires = detect_collisions(positions, positions, 2 * rayon)
+    return paires[paires[:, 0] < paires[:, 1]]
+
+
+def collide(positions, vitesses, masses, paires, rayon):
+    """
+    Applique un choc élastique à chaque paire de particules en contact.
+
+    Pour une paire (i, j), n est le vecteur unitaire qui va du centre de i au centre de j.
+    Seules les composantes des vitesses selon n changent (les disques sont lisses : aucune
+    force tangentielle). En notant u = (v_i - v_j)·n la vitesse de rapprochement :
+        v_i' = v_i - 2·m_j / (m_i + m_j) · u · n
+        v_j' = v_j + 2·m_i / (m_i + m_j) · u · n
+    Ces formules conservent m_i·v_i + m_j·v_j et ½m_i|v_i|² + ½m_j|v_j|², et donnent
+    (v_i' - v_j')·n = -u : les particules repartent avec la même vitesse relative normale,
+    changée de signe. Le choc n'est appliqué que si u > 0 (les particules se rapprochent) :
+    une paire qui s'éloigne déjà, après un choc au pas précédent, n'est pas « rechoquée ».
+
+    Interpénétration : avec un pas de temps fixe, deux particules sont détectées alors
+    qu'elles se recouvrent un peu (distance d < 2a). On les écarte le long de n jusqu'à
+    d = 2a, chacune d'une part inversement proportionnelle à sa masse, ce qui laisse le
+    centre de masse de la paire en place.
+
+    Les paires sont traitées l'une après l'autre (boucle Python), avec les vitesses déjà
+    mises à jour : si une particule touche deux voisines au même pas, les deux chocs
+    s'enchaînent et chacun conserve exactement énergie et quantité de mouvement. Le nombre
+    de paires en contact par pas est faible (quelques dizaines pour 1000 particules).
+
+    Paramètres
+    ----------
+    positions : ndarray (N, 2)
+        Positions (µm).
+    vitesses : ndarray (N, 2)
+        Vitesses (µm/s).
+    masses : ndarray (N,)
+        Masses (u).
+    paires : ndarray (n_paires, 2) d'entiers
+        Paires en contact, renvoyées par detect_contacts.
+    rayon : float
+        Rayon des particules (µm).
+
+    Retour
+    ------
+    positions : ndarray (N, 2)
+        Positions après écartement des paires qui se recouvraient (µm).
+    vitesses : ndarray (N, 2)
+        Vitesses après les chocs (µm/s).
+    n_chocs : int
+        Nombre de chocs effectivement appliqués (paires qui se rapprochaient).
+    """
+    positions = positions.copy()
+    vitesses = vitesses.copy()
+    n_chocs = 0
+    for i, j in paires:
+        ecart = positions[j] - positions[i]      # de i vers j (µm)
+        distance = np.sqrt(ecart @ ecart)        # (µm)
+        if distance == 0:
+            continue  # centres confondus (cas exceptionnel) : direction du choc non définie
+        n = ecart / distance                     # vecteur unitaire de i vers j
+        m_i, m_j = masses[i], masses[j]
+        u = (vitesses[i] - vitesses[j]) @ n      # vitesse de rapprochement (µm/s)
+        if u > 0:
+            vitesses[i] -= 2 * m_j / (m_i + m_j) * u * n
+            vitesses[j] += 2 * m_i / (m_i + m_j) * u * n
+            n_chocs += 1
+        recouvrement = 2 * rayon - distance      # (µm), positif si les disques se chevauchent
+        if recouvrement > 0:
+            positions[i] -= m_j / (m_i + m_j) * recouvrement * n
+            positions[j] += m_i / (m_i + m_j) * recouvrement * n
+    return positions, vitesses, n_chocs
+
+
+def step_gaz_chocs(positions, vitesses, masses, dt, L, rayon):
+    """
+    Un pas de temps du gaz avec chocs : mouvement balistique et parois, puis chocs
+    élastiques entre particules en contact, puis de nouveau les parois (l'écartement
+    d'une paire collée à une paroi peut pousser un centre légèrement dehors : il est
+    alors traité comme un rebond sur la paroi).
+
+    Paramètres
+    ----------
+    positions : ndarray (N, 2)
+        Positions (µm).
+    vitesses : ndarray (N, 2)
+        Vitesses (µm/s).
+    masses : ndarray (N,)
+        Masses (u).
+    dt : float
+        Pas de temps (s).
+    L : float ou array-like (2,)
+        Côté de la boîte carrée (µm), ou dimensions (Lx, Ly) d'une boîte rectangulaire (µm).
+    rayon : float
+        Rayon des particules (µm).
+
+    Retour
+    ------
+    positions : ndarray (N, 2)
+        Positions après le pas (µm), dans la boîte.
+    vitesses : ndarray (N, 2)
+        Vitesses après le pas (µm/s).
+    n_chocs : int
+        Nombre de chocs entre particules pendant le pas.
+    """
+    positions, vitesses = step_gaz(positions, vitesses, dt, L)
+    paires = detect_contacts(positions, rayon)
+    positions, vitesses, n_chocs = collide(positions, vitesses, masses, paires, rayon)
+    positions, vitesses = reflect_walls(positions, vitesses, L)
+    return positions, vitesses, n_chocs
+
+
 def kinetic_energy(masses, vitesses):
     """
     Énergie cinétique totale ½·Σ m·|v|².
@@ -242,5 +376,114 @@ if __name__ == "__main__":
           f"quantité de mouvement ({p0[0]:.1f}, {p0[1]:.1f}) -> ({p1[0]:.1f}, {p1[1]:.1f}) u·µm/s")
     assert n_hors == 0
     assert abs(e1 / e0 - 1) < 1e-12
+
+    # ---------------- Chocs élastiques entre particules ----------------
+    from config import RAYON_PARTICULE
+    import time
+
+    def un_choc(pos, vit, mas):
+        """Applique collide à 2 particules (rayon 0.5 µm) et renvoie positions et vitesses."""
+        pos, vit, mas = np.array(pos, float), np.array(vit, float), np.array(mas, float)
+        return collide(pos, vit, mas, detect_contacts(pos, 0.5), 0.5)
+
+    # Test 5 — choc frontal, masses égales : les vitesses s'échangent
+    #   i en (0, 0) à (+10, 0) µm/s, j en (0.9, 0) à (-10, 0) µm/s -> i : (-10, 0), j : (+10, 0)
+    #   recouvrement 1 - 0.9 = 0.1 µm, partagé moitié-moitié -> positions (-0.05, 0) et (0.95, 0)
+    pos, vit, n = un_choc([[0, 0], [0.9, 0]], [[10, 0], [-10, 0]], [1, 1])
+    print(f"Test 5 — choc frontal, masses égales : vitesses {vit.tolist()}, positions {pos.tolist()}")
+    assert n == 1 and np.allclose(vit, [[-10, 0], [10, 0]]) and np.allclose(pos, [[-0.05, 0], [0.95, 0]])
+
+    # Test 6 — choc frontal, m_i = 1, m_j = 2, j immobile. Formule 1D classique :
+    #   v_i' = (m_i - m_j)/(m_i + m_j)·v_i = -10/3 ;  v_j' = 2·m_i/(m_i + m_j)·v_i = 20/3
+    pos, vit, _ = un_choc([[0, 0], [0.9, 0]], [[10, 0], [0, 0]], [1, 2])
+    print(f"Test 6 — choc frontal, masses 1 et 2 : vitesses {np.round(vit, 4).tolist()} "
+          f"(attendu [[-3.3333, 0], [6.6667, 0]])")
+    assert np.allclose(vit, [[-10 / 3, 0], [20 / 3, 0]])
+
+    # Test 7 — choc oblique, masses 1 et 3 : n = (0.6, 0.8). On vérifie la conservation de
+    # p et de E, et que les composantes tangentielles (selon (-0.8, 0.6)) sont inchangées.
+    mas = np.array([1.0, 3.0])
+    pos0, vit0 = np.array([[0, 0], [0.54, 0.72]]), np.array([[7.0, 2.0], [-1.0, -4.0]])
+    pos, vit, n = un_choc(pos0, vit0, mas)
+    t_vec = np.array([-0.8, 0.6])
+    print(f"Test 7 — choc oblique : écart de quantité de mouvement "
+          f"{np.abs(momentum(mas, vit) - momentum(mas, vit0)).max():.1e} u·µm/s, écart d'énergie "
+          f"{abs(kinetic_energy(mas, vit) - kinetic_energy(mas, vit0)):.1e} u·µm²/s²")
+    assert n == 1
+    assert np.allclose(momentum(mas, vit), momentum(mas, vit0))
+    assert np.isclose(kinetic_energy(mas, vit), kinetic_energy(mas, vit0))
+    assert np.allclose(vit @ t_vec, vit0 @ t_vec)
+
+    # Test 8 — paire qui se recouvre mais s'éloigne déjà : vitesses inchangées, disques écartés à 2a
+    pos, vit, n = un_choc([[0, 0], [0.9, 0]], [[-10, 0], [10, 0]], [1, 1])
+    print(f"Test 8 — paire qui s'éloigne : {n} choc, distance après écartement "
+          f"{np.linalg.norm(pos[1] - pos[0]):.3f} µm")
+    assert n == 0 and np.allclose(vit, [[-10, 0], [10, 0]])
+    assert np.isclose(np.linalg.norm(pos[1] - pos[0]), 1.0)
+
+    # Test 9 — thermalisation, 1000 particules, masses m_A = 1 et m_B = 2 (choisies pour le test).
+    # Départ hors équilibre : toutes les particules ont la même norme de vitesse (12.5 µm/s),
+    # dans une direction aléatoire. Donc E_c(B) = 2·E_c(A) et <v⁴>/<v²>² = 1.
+    # Les chocs doivent amener le gaz à l'équilibre de Maxwell-Boltzmann :
+    #   - équipartition : énergie cinétique moyenne identique pour A et B (rapport -> 1) ;
+    #   - en 2D, v² suit une loi exponentielle, donc <v⁴>/<v²>² -> 2.
+    # L'énergie totale doit rester constante (chocs et parois élastiques).
+    positions, labels = init_particles(N_A, N_B, L_BOITE, rng)
+    masses = np.where(labels == A, 1.0, 2.0)
+    angles = rng.uniform(0, 2 * np.pi, len(labels))
+    vitesses = 12.5 * np.column_stack((np.cos(angles), np.sin(angles)))
+    e0 = kinetic_energy(masses, vitesses)
+
+    def mesures(vit):
+        """Rapport des énergies cinétiques moyennes A/B et rapport <v⁴>/<v²>² des A."""
+        e_a = np.mean(0.5 * masses[labels == A] * np.sum(vit[labels == A] ** 2, axis=1))
+        e_b = np.mean(0.5 * masses[labels == B] * np.sum(vit[labels == B] ** 2, axis=1))
+        v2 = np.sum(vit[labels == A] ** 2, axis=1)
+        return e_a / e_b, np.mean(v2 ** 2) / np.mean(v2) ** 2
+
+    print(f"Test 9 — départ : E_c(A)/E_c(B) = {mesures(vitesses)[0]:.2f}, "
+          f"<v⁴>/<v²>² (A) = {mesures(vitesses)[1]:.2f}")
+    debut = time.perf_counter()
+    releves = []  # mesures sur la 2e moitié, moyennées pour réduire le bruit statistique
+    for pas in range(5000):
+        positions, vitesses, _ = step_gaz_chocs(positions, vitesses, masses, DT_GAZ, L_BOITE,
+                                                RAYON_PARTICULE)
+        if pas >= 2500 and pas % 100 == 0:
+            releves.append(mesures(vitesses))
+    duree = time.perf_counter() - debut
+    rapport_e, rapport_v4 = np.mean(releves, axis=0)
+    e1 = kinetic_energy(masses, vitesses)
+    distances = np.linalg.norm(positions[:, None] - positions[None, :], axis=2)
+    np.fill_diagonal(distances, np.inf)
+    n_hors = np.sum((positions < 0) | (positions > L_BOITE))
+    print(f"         après 5000 pas ({duree:.1f} s de calcul) : E_c(A)/E_c(B) = {rapport_e:.3f} "
+          f"(attendu 1), <v⁴>/<v²>² (A) = {rapport_v4:.3f} (attendu 2)")
+    print(f"         énergie {e0:.6g} -> {e1:.6g} (écart relatif {abs(e1 / e0 - 1):.1e}) ; "
+          f"{n_hors} coordonnée(s) hors de la boîte ; distance minimale entre centres "
+          f"{distances.min():.3f} µm (contact à {2 * RAYON_PARTICULE} µm)")
+    assert abs(e1 / e0 - 1) < 1e-10 and n_hors == 0
+    assert abs(rapport_e - 1) < 0.1 and abs(rapport_v4 - 2) < 0.2
+
+    # Test 10 — fréquence des chocs, gaz à l'équilibre (masses de config.py, M_A = M_B = m).
+    # Théorie cinétique d'un gaz dilué de disques en 2D : une particule balaie par unité de temps
+    # une bande de largeur 2·(2a) à la vitesse relative moyenne <v_rel> = sqrt(π·k_B·T / m)
+    # (masse réduite m/2). Nombre de chocs par seconde dans tout le gaz :
+    #   Z = ½ · N · n · 4a · <v_rel>   (½ : chaque choc concerne deux particules), n = N / L².
+    # Correction attendue vers le haut à densité non nulle (volume exclu), de l'ordre de 10 %.
+    positions, labels = init_particles(N_A, N_B, L_BOITE, rng)
+    masses = init_masses(labels)
+    vitesses = init_velocities(masses, K_B_T, rng)
+    n_total = 0
+    for pas in range(3000):
+        positions, vitesses, n_chocs = step_gaz_chocs(positions, vitesses, masses, DT_GAZ, L_BOITE,
+                                                      RAYON_PARTICULE)
+        if pas >= 1000:  # on laisse passer les recouvrements de la position initiale
+            n_total += n_chocs
+    n_part = N_A + N_B
+    z_mesure = n_total / (2000 * DT_GAZ)  # chocs par seconde
+    z_theorie = 0.5 * n_part * (n_part / L_BOITE ** 2) * 4 * RAYON_PARTICULE * np.sqrt(np.pi * K_B_T / M_A)
+    print(f"Test 10 — fréquence des chocs : {z_mesure:.0f} /s mesurés, {z_theorie:.0f} /s pour un gaz "
+          f"dilué (rapport {z_mesure / z_theorie:.2f})")
+    assert 0.9 < z_mesure / z_theorie < 1.3
 
     print("Tous les tests passent.")

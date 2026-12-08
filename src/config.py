@@ -82,3 +82,7 @@ K_B_T = 100.0  # énergie thermique k_B·T (u·µm²/s²). Écart-type de chaque
                # sqrt(k_B·T / m) = 10 µm/s pour m = 1 u ; vitesse moyenne en 2D sqrt(π·k_B·T / (2m)) ≈ 12.5 µm/s
 DT_GAZ = 0.01  # pas de temps du modèle gaz (s) : déplacement typique par pas ≈ 12.5 · 0.01 ≈ 0.13 µm,
                # à garder petit devant le rayon des particules (chocs, étape suivante)
+RAYON_PARTICULE = 0.5  # rayon d'une particule du gaz (µm) : deux particules se touchent à distance 2a = 1 µm.
+                       # Le déplacement relatif d'une paire par pas (≈ 0.18 µm en moyenne) reste petit
+                       # devant 2a : une paire ne peut pas se traverser sans être détectée.
+                       # Fraction de surface occupée avec 1000 particules dans 100 x 100 µm : ≈ 8 %
