@@ -72,3 +72,13 @@ N_RUNS_D = 10       # simulations indépendantes par valeur de D (et par couple 
 FACTEURS_P = (0.5, 1, 2, 4)  # 2e partie : p = P·facteur pendant N_STEPS / facteur pas, donc k·t_final
                              # constant (même avancement prédit). N_STEPS / facteur doit être entier
 VALEURS_D_P = (10.0, 40.0)   # coefficients de diffusion (µm²/s) pour lesquels on fait varier p
+
+# Modèle 2 : gaz avec chocs élastiques (src/gaz.py)
+# Unités réduites pour la masse : 1 u = masse d'une particule A (unité arbitraire, sans valeur en kg).
+# L'énergie s'exprime alors en u·µm²/s², et k_B·T aussi (on ne manipule que le produit k_B·T).
+M_A = 1.0     # masse d'une particule A (u)
+M_B = 1.0     # masse d'une particule B (u) ; m_C = m_A + m_B est calculée lors de la réaction
+K_B_T = 100.0  # énergie thermique k_B·T (u·µm²/s²). Écart-type de chaque composante de vitesse :
+               # sqrt(k_B·T / m) = 10 µm/s pour m = 1 u ; vitesse moyenne en 2D sqrt(π·k_B·T / (2m)) ≈ 12.5 µm/s
+DT_GAZ = 0.01  # pas de temps du modèle gaz (s) : déplacement typique par pas ≈ 12.5 · 0.01 ≈ 0.13 µm,
+               # à garder petit devant le rayon des particules (chocs, étape suivante)
