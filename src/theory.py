@@ -88,6 +88,38 @@ def collision_rate_constant(r_action, k_b_t, m_a, m_b):
     return 2 * r_action * np.sqrt(np.pi * k_b_t / (2 * mu))
 
 
+def rate_constant_gaz(p, r_action, rayon, dt):
+    """
+    Constante de vitesse k du modèle gaz quand p est petit (régime limité par la réaction).
+
+    Même raisonnement que rate_constant (modèle brownien) : les paires A-B sont réparties
+    uniformément et chaque paire à distance < r_action réagit avec la probabilité p par pas.
+    Différence : dans le gaz, deux particules ne peuvent pas être à moins de 2·rayon l'une de
+    l'autre (une paire qui ne réagit pas rebondit au contact). Les paires qui peuvent réagir
+    sont donc dans la couronne 2·rayon < d < r_action, d'aire π·(r_action² − (2·rayon)²) :
+        k = p·π·(r_action² − 4·rayon²) / dt.
+    Hypothèses supplémentaires (à vérifier par la simulation) : gaz dilué, donc densité de
+    paires uniforme dans la couronne (pas d'accumulation au contact) ; effets de bord négligés.
+
+    Paramètres
+    ----------
+    p : float
+        Probabilité de réaction par pas d'une paire A-B à distance < r_action.
+    r_action : float
+        Rayon d'action (µm), au moins 2·rayon.
+    rayon : float
+        Rayon des particules (µm).
+    dt : float
+        Pas de temps (s).
+
+    Retour
+    ------
+    float
+        Constante de vitesse k (µm²/s).
+    """
+    return p * np.pi * (r_action ** 2 - 4 * rayon ** 2) / dt
+
+
 def border_factor(r_c, L):
     """
     Correction de bord de k : nombre réel de paires en collision / nombre sans paroi.

@@ -95,3 +95,10 @@ N_STEPS_GAZ = 300  # pas de la simulation de référence du gaz (3 s simulées) 
 N_STEPS_GAZ_SEPARE = 5000  # pas de la simulation du gaz à réactifs séparés (50 s simulées), dans la boîte
                            # L_SEPARE avec N_A_SEPARE et N_B_SEPARE (comme la couche 2) : la réaction n'a
                            # lieu qu'à l'interface, elle est limitée par le transport et beaucoup plus lente
+
+# Comparaison brownien / gaz : python src/run_simulation.py --comparaison
+N_MSD = 10000      # particules (sans unité) pour mesurer le coefficient de diffusion effectif du gaz
+DUREE_MSD = 10.0   # durée de la mesure (s) : grande devant le temps entre deux chocs (≈ 0.5 s à 0.1 µm⁻²)
+P_COMPARAISON = ((0.001, 5000), (1.0, 300))  # couples (p, nombre de pas) en réactifs mélangés :
+                                             # p = 0.001 limité par la réaction, p = 1 limité par le transport
+N_RUNS_COMPARAISON = 5  # simulations indépendantes par modèle et par cas

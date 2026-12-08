@@ -151,6 +151,42 @@ def relative_gaps(trajectoires, n_theorie):
     }
 
 
+def fit_rate_constant(t, n_a, n_b, aire, masque):
+    """
+    Ajuste la constante de vitesse k de la loi d'action de masse sur une simulation.
+
+    La loi d'action de masse dN_A/dt = -k·N_A·N_B / aire s'intègre exactement et donne une
+    droite en fonction du temps :
+    - si N_A = N_B :  1/N_A(t) = 1/N_A(0) + (k / aire)·t ;
+    - sinon, avec Δ = N_A − N_B (constant) :  ln(N_A/N_B) / Δ = ln(N_A(0)/N_B(0)) / Δ + (k / aire)·t.
+    On calcule donc y(t) (1/N_A ou ln(N_A/N_B)/Δ), on fait une régression linéaire
+    y = a·t + b par moindres carrés (np.polyfit) et k = a·aire.
+    Si la simulation suit l'action de masse, les points sont alignés ; une courbure
+    signale un k qui varie au cours du temps.
+
+    Paramètres
+    ----------
+    t : ndarray (n,)
+        Instants (s).
+    n_a, n_b : ndarray (n,)
+        Nombres de particules A et B.
+    aire : float
+        Aire de la boîte (µm²).
+    masque : ndarray (n,) de booléens
+        Instants utilisés pour l'ajustement (N_A et N_B doivent y être > 0).
+
+    Retour
+    ------
+    float
+        Constante de vitesse ajustée (µm²/s).
+    """
+    n_a, n_b = n_a[masque].astype(float), n_b[masque].astype(float)
+    delta = n_a[0] - n_b[0]
+    y = 1 / n_a if delta == 0 else np.log(n_a / n_b) / delta
+    pente = np.polyfit(t[masque], y, 1)[0]
+    return pente * aire
+
+
 def save_table(nom, colonnes, donnees, params=None, fmt="%.6g"):
     """
     Enregistre un tableau de résultats numériques dans resultats/<nom>.csv.
@@ -479,11 +515,50 @@ def plot_density_profiles(centres, profils, instants, params=None, nom=None):
     return _enregistrer(fig, nom, "profils")
 
 
-def plot_c_comparison(t, courbes, params=None, nom=None):
+def plot_msd(courbes, params=None, nom=None):
+    """
+    Trace le déplacement quadratique moyen <r²>(t) du gaz (trait plein) et la droite de
+    diffusion 4·D_eff·t ajustée (tirets), pour une ou plusieurs densités.
+
+    Paramètres
+    ----------
+    courbes : list de tuples (legende, t, msd, d_eff)
+        legende : str ; t : ndarray (n,), instants (s) ; msd : ndarray (n,), <r²> (µm²) ;
+        d_eff : float, coefficient de diffusion effectif (µm²/s).
+    params : dict ou None
+        Paramètres de simulation à afficher sous le titre.
+    nom : str ou None
+        Nom du fichier (sans extension) dans figures/. Par défaut, brouillon horodaté
+        « tmp_msd_<date>-<heure>-<microsecondes> ».
+
+    Retour
+    ------
+    pathlib.Path
+        Chemin du fichier PNG enregistré.
+    """
+    fig, ax = plt.subplots(figsize=(7.5, 5))
+    for legende, t, msd, d_eff in courbes:
+        ligne, = ax.plot(t, msd, lw=1.8, label=f"gaz, {legende}")
+        ax.plot(t, 4 * d_eff * t, ls="--", color=ligne.get_color(),
+                label=f"4·D_eff·t, D_eff = {d_eff:.1f} µm²/s")
+    ax.set_xlim(left=0)
+    ax.set_ylim(bottom=0)
+    ax.set_xlabel("t (s)")
+    ax.set_ylabel("<r²> (µm²)")
+    titre = "Déplacement quadratique moyen du gaz (sans réaction)"
+    if params:
+        titre += "\n" + _texte_params(params)
+    ax.set_title(titre, fontsize=9)
+    ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1))
+    ax.grid(alpha=0.3)
+    return _enregistrer(fig, nom, "msd")
+
+
+def plot_c_comparison(t, courbes, params=None, nom=None, titre=None):
     """
     Compare l'évolution du nombre de particules C dans plusieurs simulations (par exemple
-    réactifs mélangés et réactifs séparés). Toutes les courbes sont vertes (couleur de C),
-    distinguées par le style de trait.
+    réactifs mélangés et réactifs séparés, ou modèle brownien et modèle gaz). Toutes les
+    courbes sont vertes (couleur de C), distinguées par le style de trait.
 
     Paramètres
     ----------
@@ -496,6 +571,8 @@ def plot_c_comparison(t, courbes, params=None, nom=None):
     nom : str ou None
         Nom du fichier (sans extension) dans figures/. Par défaut, brouillon horodaté
         « tmp_comparaison_C_<date>-<heure>-<microsecondes> ».
+    titre : str ou None
+        Titre de la figure. Par défaut « Production de C selon la condition initiale ».
 
     Retour
     ------
@@ -510,7 +587,7 @@ def plot_c_comparison(t, courbes, params=None, nom=None):
     ax.set_ylim(bottom=0)
     ax.set_xlabel("t (s)")
     ax.set_ylabel(f"Nombre de particules {NOMS_ESPECES[C]}")
-    titre = f"Production de {NOMS_ESPECES[C]} selon la condition initiale"
+    titre = titre or f"Production de {NOMS_ESPECES[C]} selon la condition initiale"
     if params:
         titre += "\n" + _texte_params(params)
     ax.set_title(titre, fontsize=9)

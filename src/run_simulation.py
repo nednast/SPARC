@@ -8,8 +8,12 @@ Lancement depuis la racine du dépôt :
     python src/run_simulation.py --couche2       # réactifs séparés : profils de concentration (issue #11)
     python src/run_simulation.py --gaz           # modèle 2 (gaz avec chocs élastiques) : réaction, C(t)
     python src/run_simulation.py --gaz separe    # modèle 2, réactifs séparés vs mélangés, profils
+    python src/run_simulation.py --comparaison   # modèle brownien vs modèle gaz (quelques minutes)
     python src/run_simulation.py --animation separe [--pas 25000] [--video fichier.mp4]
                                                  # animation en direct (ou enregistrée en vidéo)
+    python src/run_simulation.py --animation uniforme --modele les-deux [--p 1]
+                                                 # brownien et gaz côte à côte, en direct
+                                                 # (--modele brownien | gaz | les-deux)
 """
 
 import argparse
@@ -21,17 +25,18 @@ import numpy as np
 
 from analysis import (plot_snapshot, plot_populations, plot_convergence_dt, plot_convergence_n, plot_diffusion,
                       count_species, relative_gaps, save_populations, load_populations, save_table,
-                      compute_density_profile, plot_density_profiles, plot_c_comparison)
+                      compute_density_profile, plot_density_profiles, plot_c_comparison, plot_msd,
+                      fit_rate_constant)
 from config import (SEED, L, L_SEPARE, N_A, N_B, N_A_SEPARE, N_B_SEPARE, N_STEPS_SEPARE, PAS_PROFIL, N_BINS, D, DT, N_STEPS, R_C, P, A, B, C, NOMS_ESPECES,
                     COULEURS_ESPECES, PAS_PAR_IMAGE,
                     FACTEURS_DT, N_RUNS_DT, N_TOTAUX, N_RUNS_N, VALEURS_D, N_TOTAL_D, N_RUNS_D,
                     FACTEURS_P, VALEURS_D_P, K_B_T, M_A, M_B, DT_GAZ, RAYON_PARTICULE, P_GAZ, N_STEPS_GAZ,
-                    N_STEPS_GAZ_SEPARE)
-from gaz import init_gaz, step_gaz_reaction, kinetic_energy
+                    N_STEPS_GAZ_SEPARE, N_MSD, DUREE_MSD, P_COMPARAISON, N_RUNS_COMPARAISON)
+from gaz import init_gaz, init_masses, init_velocities, step_gaz_chocs, step_gaz_reaction, kinetic_energy
 from particles import init_particles, step
 from reactions import reaction_step
 from scipy.integrate import solve_ivp
-from theory import rate_constant, border_factor, solve_mass_action, collision_rate_constant
+from theory import rate_constant, border_factor, solve_mass_action, collision_rate_constant, rate_constant_gaz
 
 
 def run_simulation(n_steps, positions, labels, D, dt, L, r_c, p, rng, save_every=None):
@@ -663,9 +668,179 @@ def check_gaz_separe():
     print(f"Figure enregistrée : {chemin}")
 
 
-def animate(mode, n_steps, video=None):
+def measure_diffusion_gaz(densite, rng):
     """
-    Anime la simulation de référence : la simulation avance pendant l'affichage, PAS_PAR_IMAGE pas par image.
+    Mesure le coefficient de diffusion effectif D_eff du gaz (sans réaction) à une densité donnée.
+
+    Aux temps courts (moins qu'un temps entre deux chocs), une particule va en ligne droite :
+    déplacement quadratique moyen <r²> ∝ t². Aux temps longs, les chocs rendent son mouvement
+    aléatoire et <r²> ≈ 4·D_eff·t + constante, comme pour le mouvement brownien en 2D.
+    On mesure <r²>(t) sur DUREE_MSD et on prend la pente sur la 2e moitié : D_eff = pente / 4.
+
+    Pour que les parois ne faussent pas la mesure : N_MSD particules dans une grande boîte de
+    même densité, et seules les particules parties à plus de 30 % du côté des parois sont suivies.
+    Les 2 premières secondes ne sont pas mesurées : elles servent à résorber les recouvrements
+    du placement initial.
+
+    Paramètres
+    ----------
+    densite : float
+        Densité totale de particules (µm⁻²).
+    rng : numpy.random.Generator
+        Générateur aléatoire.
+
+    Retour
+    ------
+    d_eff : float
+        Coefficient de diffusion effectif (µm²/s).
+    t : ndarray (n,)
+        Instants de mesure (s).
+    msd : ndarray (n,)
+        Déplacement quadratique moyen (µm²).
+    """
+    L_m = np.sqrt(N_MSD / densite)  # côté de la boîte (µm)
+    positions, vitesses, masses, _ = init_gaz(N_MSD // 2, N_MSD - N_MSD // 2, L_m, K_B_T, rng)
+    for _ in range(int(2.0 / DT_GAZ)):
+        positions, vitesses, _ = step_gaz_chocs(positions, vitesses, masses, DT_GAZ, L_m, RAYON_PARTICULE)
+    depart = positions.copy()
+    suivies = np.all((depart > 0.3 * L_m) & (depart < 0.7 * L_m), axis=1)
+    n_pas = int(round(DUREE_MSD / DT_GAZ))
+    msd = np.zeros(n_pas + 1)
+    for n in range(1, n_pas + 1):
+        positions, vitesses, _ = step_gaz_chocs(positions, vitesses, masses, DT_GAZ, L_m, RAYON_PARTICULE)
+        msd[n] = np.mean(np.sum((positions[suivies] - depart[suivies]) ** 2, axis=1))
+    t = np.arange(n_pas + 1) * DT_GAZ
+    pente = np.polyfit(t[n_pas // 2:], msd[n_pas // 2:], 1)[0]
+    return pente / 4, t, msd
+
+
+def run_both_models(n_a, n_b, boite, mode, d_eff, p, n_steps, n_runs, rng):
+    """
+    Lance n_runs simulations brownienne et n_runs simulations gaz dans les mêmes conditions
+    (boîte, nombres, condition initiale, R_C, p, dt), le brownien avec D = d_eff.
+
+    Retour
+    ------
+    dict {"brownien": comptages, "gaz": comptages}
+        comptages : ndarray (n_runs, n_steps + 1, 3), nombres [N_A, N_B, N_C] à chaque pas.
+    """
+    resultats = {"brownien": np.zeros((n_runs, n_steps + 1, 3), dtype=int),
+                 "gaz": np.zeros((n_runs, n_steps + 1, 3), dtype=int)}
+    for r in range(n_runs):
+        positions, labels = init_particles(n_a, n_b, boite, rng, mode=mode)
+        _, _, resultats["brownien"][r], _ = run_simulation(n_steps, positions, labels, d_eff, DT, boite, R_C, p, rng)
+        positions, vitesses, masses, labels = init_gaz(n_a, n_b, boite, K_B_T, rng, mode=mode)
+        _, resultats["gaz"][r], _, _, _, _ = run_simulation_gaz(n_steps, positions, vitesses, masses, labels,
+                                                                DT_GAZ, boite, RAYON_PARTICULE, R_C, p, rng)
+    return resultats
+
+
+def compare_models():
+    """
+    Comparaison du modèle brownien et du modèle gaz (point 5 du cahier des charges).
+
+    Correspondance des paramètres : mêmes N_A, N_B, boîte, rayon d'action R_C, p et dt. Le
+    coefficient de diffusion du brownien est le coefficient effectif D_eff MESURÉ dans le gaz
+    à la même densité : aux grandes échelles, les deux modèles transportent alors la matière
+    à la même vitesse. Ce qui reste différent : le mouvement aux petites échelles (balistique
+    entre les chocs dans le gaz), le volume exclu (rayon a dans le gaz, particules ponctuelles
+    dans le brownien) et le refroidissement du gaz par la réaction.
+
+    1. Réactifs mélangés, pour chaque (p, n_steps) de P_COMPARAISON : k ajusté sur chaque
+       simulation (fit_rate_constant, à partir de t = dt pour écarter les paires placées
+       à distance < R_C dès t = 0), comparé à la théorie de chaque modèle.
+    2. Réactifs séparés (boîte L_SEPARE, p = P_GAZ) : N_C(t) des deux modèles. Pour des réactifs
+       séparés qui diffusent, la production totale de C croît comme sqrt(t) (Gálfi & Rácz, 1988) :
+       on ajuste l'exposant α de N_C ∝ t^α par une droite en échelle log-log.
+
+    Écrit resultats/diffusion_gaz.csv, resultats/comparaison_modeles.csv et les figures
+    figures/tmp_msd_gaz.png, figures/tmp_comparaison_modeles_*.png.
+    """
+    rng = np.random.default_rng(SEED)
+    debut = time.perf_counter()
+
+    # 0. Coefficient de diffusion effectif du gaz aux deux densités utilisées
+    lx, ly = L_SEPARE
+    densites = {"mélangés": (N_A + N_B) / L ** 2, "séparés": (N_A_SEPARE + N_B_SEPARE) / (lx * ly)}
+    d_eff, courbes_msd, lignes_msd = {}, [], []
+    for cas, densite in densites.items():
+        d_eff[cas], t_msd, msd = measure_diffusion_gaz(densite, rng)
+        print(f"D_eff du gaz à {densite:.4f} µm⁻² (cas {cas}) : {d_eff[cas]:.1f} µm²/s")
+        courbes_msd.append((f"densité {densite:.3g} µm⁻²", t_msd, msd, d_eff[cas]))
+        lignes_msd.append([densite, d_eff[cas]])
+    params_msd = {"N": N_MSD, "k_B·T": f"{K_B_T:g} u·µm²/s²", "a": f"{RAYON_PARTICULE:g} µm",
+                  "dt": f"{DT_GAZ:g} s", "SEED": SEED}
+    save_table("diffusion_gaz", ["densite (um-2)", "D_eff (um2/s)"], lignes_msd, params_msd)
+    chemin = plot_msd(courbes_msd, params_msd, nom="tmp_msd_gaz")
+    print(f"  Figure enregistrée : {chemin}")
+
+    # 1. Réactifs mélangés : constante de vitesse ajustée
+    lignes = []
+    aire = L ** 2
+    for p, n_steps in P_COMPARAISON:
+        t = np.arange(n_steps + 1) * DT
+        resultats = run_both_models(N_A, N_B, L, "uniforme", d_eff["mélangés"], p, n_steps,
+                                    N_RUNS_COMPARAISON, rng)
+        # Théorie de chaque modèle. p = 1 : pour le brownien, rate_constant (valable pour p petit) ne
+        # s'applique plus, la réaction est limitée par la diffusion et k n'a pas de valeur constante
+        # en 2D : pas de théorie (nan). Pour le gaz, théorie des collisions à la température initiale.
+        theorie = {"brownien": (np.nan if p == 1 else rate_constant(p, R_C, DT) * border_factor(R_C, L)),
+                   "gaz": (collision_rate_constant(R_C, K_B_T, M_A, M_B) if p == 1
+                           else rate_constant_gaz(p, R_C, RAYON_PARTICULE, DT) * border_factor(R_C, L))}
+        print(f"Réactifs mélangés, p = {p:g} ({n_steps} pas, {N_RUNS_COMPARAISON} simulations par modèle, "
+              f"D_brownien = D_eff = {d_eff['mélangés']:.1f} µm²/s) :")
+        for modele, comptages in resultats.items():
+            k_fits = []
+            for c in comptages:
+                masque = (t >= DT) & (c[:, A] > 0.1 * N_A)  # sans le 1er pas, tant qu'il reste 10 % des A
+                k_fits.append(fit_rate_constant(t, c[:, A], c[:, B], aire, masque))
+            k_moy, k_err = np.mean(k_fits), np.std(k_fits, ddof=1) / np.sqrt(len(k_fits))
+            n_c_final = comptages[:, -1, C].mean()
+            texte_theorie = ("pas de formule (limité par la diffusion)" if np.isnan(theorie[modele]) else
+                             f"théorie = {theorie[modele]:.3g} µm²/s (rapport {k_moy / theorie[modele]:.2f})")
+            print(f"  {modele:8s} : k ajusté = {k_moy:.3g} ± {k_err:.2g} µm²/s, {texte_theorie} ; "
+                  f"N_C(t = {t[-1]:g} s) = {n_c_final:.0f}")
+            lignes.append(["melanges", p, modele, k_moy, k_err, theorie[modele], n_c_final])
+        params = {"N_A": N_A, "N_B": N_B, "L": f"{L:g} µm", "R_c": f"{R_C:g} µm", "p": p, "dt": f"{DT:g} s",
+                  "D_brownien": f"{d_eff['mélangés']:.1f} µm²/s", "simulations": N_RUNS_COMPARAISON, "SEED": SEED}
+        chemin = plot_c_comparison(t, {f"brownien (moyenne)": resultats["brownien"][:, :, C].mean(axis=0),
+                                       f"gaz (moyenne)": resultats["gaz"][:, :, C].mean(axis=0)},
+                                   params=params, nom=f"tmp_comparaison_modeles_melanges_p={p:g}",
+                                   titre="Production de C : modèle brownien vs modèle gaz, réactifs mélangés")
+        print(f"  Figure enregistrée : {chemin}")
+
+    # 2. Réactifs séparés : N_C(t) et exposant de croissance
+    t = np.arange(N_STEPS_GAZ_SEPARE + 1) * DT
+    resultats = run_both_models(N_A_SEPARE, N_B_SEPARE, L_SEPARE, "separe", d_eff["séparés"], P_GAZ,
+                                N_STEPS_GAZ_SEPARE, N_RUNS_COMPARAISON, rng)
+    print(f"Réactifs séparés, p = {P_GAZ:g} ({t[-1]:g} s, D_brownien = D_eff = {d_eff['séparés']:.1f} µm²/s) :")
+    fenetre = (t >= 2.0) & (t <= 20.0)  # après le régime initial, avant l'épuisement de B
+    for modele, comptages in resultats.items():
+        n_c = comptages[:, :, C].mean(axis=0)
+        alpha = np.polyfit(np.log(t[fenetre]), np.log(n_c[fenetre]), 1)[0]
+        print(f"  {modele:8s} : N_C(1 s) = {n_c[100]:.0f}, N_C(10 s) = {n_c[1000]:.0f}, "
+              f"N_C({t[-1]:g} s) = {n_c[-1]:.0f} ; exposant N_C ∝ t^α sur [2, 20] s : α = {alpha:.2f}")
+        lignes.append(["separes", P_GAZ, modele, np.nan, np.nan, np.nan, n_c[-1]])
+    params = {"N_A": N_A_SEPARE, "N_B": N_B_SEPARE, "L": f"{lx:g} x {ly:g} µm", "R_c": f"{R_C:g} µm",
+              "p": P_GAZ, "dt": f"{DT:g} s", "D_brownien": f"{d_eff['séparés']:.1f} µm²/s",
+              "simulations": N_RUNS_COMPARAISON, "SEED": SEED}
+    chemin = plot_c_comparison(t, {m: c[:, :, C].mean(axis=0) for m, c in resultats.items()},
+                               params=params, nom="tmp_comparaison_modeles_separes",
+                               titre="Production de C : modèle brownien vs modèle gaz, réactifs séparés")
+    print(f"  Figure enregistrée : {chemin}")
+
+    chemin = save_table("comparaison_modeles", ["init", "p", "modele", "k ajuste (um2/s)", "incertitude k",
+                                                "k theorique (um2/s)", "N_C final moyen"], lignes,
+                        {"k_B.T": K_B_T, "a": RAYON_PARTICULE, "R_c": R_C, "dt": DT, "SEED": SEED},
+                        fmt=["%s", "%s", "%s", "%s", "%s", "%s", "%s"])
+    print(f"Tableau enregistré : {chemin} — durée totale {time.perf_counter() - debut:.0f} s")
+
+
+def animate(mode, n_steps, video=None, modele="brownien", p=None, d=None):
+    """
+    Anime la simulation en temps réel : la simulation avance pendant l'affichage, PAS_PAR_IMAGE
+    pas par image. Avec modele = "les-deux", le modèle brownien et le modèle gaz sont affichés
+    côte à côte, à partir des MÊMES positions initiales, avec les mêmes R_C, p et dt.
 
     Paramètres
     ----------
@@ -673,42 +848,88 @@ def animate(mode, n_steps, video=None):
         Initialisation (voir init_particles) : "uniforme" (boîte carrée L, couche 1)
         ou "separe" (boîte L_SEPARE, N_A_SEPARE A à gauche et N_B_SEPARE B à droite, couche 2).
     n_steps : int
-        Nombre total de pas de temps simulés (durée simulée n_steps·DT, en s).
+        Nombre total de pas de temps simulés (durée simulée n_steps·dt, en s).
     video : str ou None
         None : animation en direct dans une fenêtre. Sinon, chemin du fichier vidéo
         enregistré (.mp4 : nécessite ffmpeg ; .gif : fonctionne partout, fichier plus gros).
+    modele : str
+        "brownien" (modèle 1), "gaz" (modèle 2, chocs élastiques) ou "les-deux".
+    p : float ou None
+        Probabilité de réaction par pas. Par défaut : P pour le brownien seul, P_GAZ sinon
+        (avec "les-deux", la même valeur pour les deux modèles).
+    d : float ou None
+        Coefficient de diffusion du modèle brownien (µm²/s). Par défaut : D pour le brownien
+        seul ; avec "les-deux", le D_eff du gaz mesuré à la même densité (quelques secondes
+        de calcul avant l'ouverture de la fenêtre), pour que les deux modèles transportent
+        la matière à la même vitesse aux grandes échelles.
     """
     if video is None:
         plt.switch_backend("TkAgg")  # analysis.py impose « Agg » (sans fenêtre) ; Tk est fourni avec Python
     rng = np.random.default_rng(SEED)
     boite, n_a, n_b = (L, N_A, N_B) if mode == "uniforme" else (L_SEPARE, N_A_SEPARE, N_B_SEPARE)
-    positions, labels = init_particles(n_a, n_b, boite, rng, mode=mode)
     lx, ly = np.broadcast_to(boite, 2)
+    modeles = ["brownien", "gaz"] if modele == "les-deux" else [modele]
+    if p is None:
+        p = P if modele == "brownien" else P_GAZ
+    if d is None and "brownien" in modeles:
+        if "gaz" in modeles:
+            print("Mesure du coefficient de diffusion effectif du gaz (quelques secondes)...")
+            d, _, _ = measure_diffusion_gaz((n_a + n_b) / (lx * ly), rng)
+            print(f"  D_eff = {d:.1f} µm²/s, utilisé pour le modèle brownien")
+        else:
+            d = D
 
-    # même mise en page que plot_snapshot
-    fig, ax = plt.subplots(figsize=(6.5 * max(1, lx / ly) ** 0.5, 6))
-    nuages = {espece: ax.scatter([], [], s=8, color=COULEURS_ESPECES[espece], label=NOMS_ESPECES[espece])
-              for espece in (A, B, C)}
-    ax.set_xlim(0, lx)
-    ax.set_ylim(0, ly)
-    ax.set_aspect("equal")
-    ax.set_xlabel("x (µm)")
-    ax.set_ylabel("y (µm)")
-    ax.legend(title="Espèce", loc="upper left", bbox_to_anchor=(1.02, 1))
-    parametres = f"init {mode}, D = {D:g} µm²/s, dt = {DT:g} s, r_c = {R_C:g} µm, p = {P:g}, SEED = {SEED}"
+    # Même état initial pour les deux modèles ; le gaz reçoit en plus masses et vitesses
+    positions, labels = init_particles(n_a, n_b, boite, rng, mode=mode)
+    etats = {}
+    for m in modeles:
+        etats[m] = {"positions": positions.copy(), "labels": labels.copy()}
+        if m == "gaz":
+            etats[m]["masses"] = init_masses(labels)
+            etats[m]["vitesses"] = init_velocities(etats[m]["masses"], K_B_T, rng)
+    parametres = {"gaz": f"modèle gaz : k_B·T = {K_B_T:g} u·µm²/s², a = {RAYON_PARTICULE:g} µm, "
+                         f"dt = {DT_GAZ:g} s, R_action = {R_C:g} µm, p = {p:g}"}
+    if "brownien" in modeles:  # d n'est défini que si le modèle brownien est affiché
+        parametres["brownien"] = f"modèle brownien : D = {d:.1f} µm²/s, dt = {DT:g} s, r_c = {R_C:g} µm, p = {p:g}"
+    pas_de_temps = {"brownien": DT, "gaz": DT_GAZ}
+
+    # Boîte carrée : modèles côte à côte ; boîte allongée : l'un au-dessus de l'autre
+    cote_a_cote = lx / ly < 1.5
+    n_lignes, n_colonnes = (1, len(modeles)) if cote_a_cote else (len(modeles), 1)
+    largeur = 6.5 * max(1, lx / ly) ** 0.5
+    fig, axes = plt.subplots(n_lignes, n_colonnes, squeeze=False,
+                             figsize=(largeur * n_colonnes, 5.5 * n_lignes))
+    axes = dict(zip(modeles, axes.ravel()))
+    nuages = {}
+    for m, ax in axes.items():
+        nuages[m] = {espece: ax.scatter([], [], s=8, color=COULEURS_ESPECES[espece], label=NOMS_ESPECES[espece])
+                     for espece in (A, B, C)}
+        ax.set_xlim(0, lx)
+        ax.set_ylim(0, ly)
+        ax.set_aspect("equal")
+        ax.set_xlabel("x (µm)")
+        ax.set_ylabel("y (µm)")
+    list(axes.values())[-1].legend(title="Espèce", loc="upper left", bbox_to_anchor=(1.02, 1))
+    fig.suptitle(f"A + B → C, init {mode}, N_A = {n_a}, N_B = {n_b}, SEED = {SEED}", fontsize=11)
 
     def mise_a_jour(image):
-        """Avance de PAS_PAR_IMAGE pas (sauf pour la 1re image : état initial) et redessine les nuages."""
-        nonlocal positions, labels
-        if image > 0:
-            for _ in range(PAS_PAR_IMAGE):
-                positions = step(positions, D, DT, boite, rng)
-                positions, labels, _ = reaction_step(positions, labels, R_C, P, rng)
-        n_a, n_b, n_c = count_species(labels)
-        for espece, nuage in nuages.items():
-            nuage.set_offsets(positions[labels == espece])
-        ax.set_title(f"t = {image * PAS_PAR_IMAGE * DT:.1f} s — A = {n_a}, B = {n_b}, C = {n_c}\n{parametres}",
-                     fontsize=10)
+        """Avance chaque modèle de PAS_PAR_IMAGE pas (sauf à la 1re image : état initial) et redessine."""
+        for m, e in etats.items():
+            if image > 0:
+                for _ in range(PAS_PAR_IMAGE):
+                    if m == "brownien":
+                        e["positions"] = step(e["positions"], d, DT, boite, rng)
+                        e["positions"], e["labels"], _ = reaction_step(e["positions"], e["labels"], R_C, p, rng)
+                    else:
+                        (e["positions"], e["vitesses"], e["masses"], e["labels"], _, _) = step_gaz_reaction(
+                            e["positions"], e["vitesses"], e["masses"], e["labels"], DT_GAZ, boite,
+                            RAYON_PARTICULE, R_C, p, rng)
+            n_a_m, n_b_m, n_c_m = count_species(e["labels"])
+            for espece, nuage in nuages[m].items():
+                nuage.set_offsets(e["positions"][e["labels"] == espece])
+            t_image = image * PAS_PAR_IMAGE * pas_de_temps[m]
+            axes[m].set_title(f"t = {t_image:.1f} s — A = {n_a_m}, B = {n_b_m}, C = {n_c_m}\n{parametres[m]}",
+                              fontsize=9)
 
     n_images = n_steps // PAS_PAR_IMAGE + 1
     animation = FuncAnimation(fig, mise_a_jour, frames=n_images, interval=30, repeat=False)
@@ -732,21 +953,35 @@ if __name__ == "__main__":
                         help="modèle 2 (gaz avec chocs élastiques) : « uniforme » (défaut) = réactifs mélangés, "
                              "comparaison à la théorie des collisions ; « separe » = réactifs séparés comparés "
                              "aux réactifs mélangés dans la même boîte, profils de concentration")
+    parser.add_argument("--comparaison", action="store_true",
+                        help="compare le modèle brownien et le modèle gaz (D_eff du gaz, k ajusté, réactifs "
+                             "mélangés et séparés ; quelques minutes)")
     parser.add_argument("--animation", choices=("uniforme", "separe"),
                         help="anime la simulation en direct, avec A et B mélangés ou séparés")
+    parser.add_argument("--modele", choices=("brownien", "gaz", "les-deux"), default="brownien",
+                        help="avec --animation : modèle affiché ; « les-deux » = brownien et gaz côte à côte, "
+                             "mêmes positions initiales (défaut : brownien)")
+    parser.add_argument("--p", type=float,
+                        help=f"avec --animation : probabilité de réaction par pas (défaut : {P} pour le brownien "
+                             f"seul, {P_GAZ} pour le gaz et les deux modèles)")
+    parser.add_argument("--D", type=float,
+                        help="avec --animation : coefficient de diffusion du brownien en µm²/s (défaut : "
+                             f"{D} seul, D_eff mesuré du gaz avec --modele les-deux)")
     parser.add_argument("--pas", type=int, default=N_STEPS,
                         help=f"nombre de pas de temps de l'animation (défaut : {N_STEPS})")
     parser.add_argument("--video", metavar="FICHIER",
                         help="avec --animation : enregistre la vidéo (.mp4 ou .gif) au lieu d'ouvrir une fenêtre")
     arguments = parser.parse_args()
     if arguments.animation:
-        animate(arguments.animation, arguments.pas, arguments.video)
+        animate(arguments.animation, arguments.pas, arguments.video, arguments.modele, arguments.p, arguments.D)
     elif arguments.couche2:
         check_layer2()
     elif arguments.gaz == "uniforme":
         check_gaz()
     elif arguments.gaz == "separe":
         check_gaz_separe()
+    elif arguments.comparaison:
+        compare_models()
     elif arguments.convergence:
         convergence_study()
     elif arguments.diffusion:
