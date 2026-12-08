@@ -479,6 +479,46 @@ def plot_density_profiles(centres, profils, instants, params=None, nom=None):
     return _enregistrer(fig, nom, "profils")
 
 
+def plot_c_comparison(t, courbes, params=None, nom=None):
+    """
+    Compare l'évolution du nombre de particules C dans plusieurs simulations (par exemple
+    réactifs mélangés et réactifs séparés). Toutes les courbes sont vertes (couleur de C),
+    distinguées par le style de trait.
+
+    Paramètres
+    ----------
+    t : ndarray (n,)
+        Instants (s), communs à toutes les courbes.
+    courbes : dict {str: ndarray (n,)}
+        Pour chaque nom de simulation (légende), N_C à chaque instant.
+    params : dict ou None
+        Paramètres communs à afficher sous le titre.
+    nom : str ou None
+        Nom du fichier (sans extension) dans figures/. Par défaut, brouillon horodaté
+        « tmp_comparaison_C_<date>-<heure>-<microsecondes> ».
+
+    Retour
+    ------
+    pathlib.Path
+        Chemin du fichier PNG enregistré.
+    """
+    styles = ["-", "--", ":", "-."]
+    fig, ax = plt.subplots(figsize=(7.5, 5))
+    for i, (legende, n_c) in enumerate(courbes.items()):
+        ax.plot(t, n_c, color=COULEURS_ESPECES[C], ls=styles[i % len(styles)], lw=1.8, label=legende)
+    ax.set_xlim(t[0], t[-1])
+    ax.set_ylim(bottom=0)
+    ax.set_xlabel("t (s)")
+    ax.set_ylabel(f"Nombre de particules {NOMS_ESPECES[C]}")
+    titre = f"Production de {NOMS_ESPECES[C]} selon la condition initiale"
+    if params:
+        titre += "\n" + _texte_params(params)
+    ax.set_title(titre, fontsize=9)
+    ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1))
+    ax.grid(alpha=0.3)
+    return _enregistrer(fig, nom, "comparaison_C")
+
+
 def plot_snapshot(positions, labels, t, L, params=None, nom=None):
     """
     Trace l'état du système à l'instant t (nuage de points coloré par espèce) et l'enregistre.

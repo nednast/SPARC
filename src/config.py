@@ -92,3 +92,6 @@ P_GAZ = 1.0     # probabilité de réaction par pas d'une paire A-B à distance 
                 # 1 : règle du cahier des charges, toute paire qui entre dans le rayon d'action réagit
 N_STEPS_GAZ = 300  # pas de la simulation de référence du gaz (3 s simulées) : avec p = 1, le temps
                    # de demi-réaction 1 / (k·[A]₀) vaut environ 0.3 s (k ≈ 71 µm²/s, voir theory.py)
+N_STEPS_GAZ_SEPARE = 5000  # pas de la simulation du gaz à réactifs séparés (50 s simulées), dans la boîte
+                           # L_SEPARE avec N_A_SEPARE et N_B_SEPARE (comme la couche 2) : la réaction n'a
+                           # lieu qu'à l'interface, elle est limitée par le transport et beaucoup plus lente

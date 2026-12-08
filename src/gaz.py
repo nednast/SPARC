@@ -19,6 +19,7 @@ C compris, ont le même rayon a.
 import numpy as np
 
 from config import A, B, C, M_A, M_B
+from particles import init_particles
 from reactions import detect_collisions, react
 
 MASSES_ESPECES = {A: M_A, B: M_B, C: M_A + M_B}  # masse de chaque espèce (u)
@@ -70,6 +71,39 @@ def init_velocities(masses, k_b_t, rng):
     ecart_type = np.sqrt(k_b_t / masses)  # (N,), en µm/s
     # ecart_type[:, None] a la forme (N, 1) : même écart-type pour vx et vy d'une particule
     return ecart_type[:, None] * rng.standard_normal((len(masses), 2))
+
+
+def init_gaz(n_a, n_b, L, k_b_t, rng, mode="uniforme"):
+    """
+    État initial complet du modèle gaz : positions et espèces comme dans le modèle brownien
+    (particles.init_particles, réactifs mélangés ou séparés), puis masses et vitesses de
+    Maxwell-Boltzmann à la température T.
+
+    Paramètres
+    ----------
+    n_a, n_b : int
+        Nombres initiaux de particules A et B.
+    L : float ou array-like (2,)
+        Côté de la boîte carrée (µm), ou dimensions (Lx, Ly) d'une boîte rectangulaire (µm).
+    k_b_t : float
+        Énergie thermique k_B·T (u·µm²/s²).
+    rng : numpy.random.Generator
+        Générateur aléatoire.
+    mode : str
+        "uniforme" (A et B mélangés dans toute la boîte) ou "separe" (A dans la moitié
+        gauche, B dans la moitié droite), voir particles.init_particles.
+
+    Retour
+    ------
+    positions : ndarray (N, 2), en µm
+    vitesses : ndarray (N, 2), en µm/s
+    masses : ndarray (N,), en u
+    labels : ndarray (N,), codes des espèces
+    """
+    positions, labels = init_particles(n_a, n_b, L, rng, mode=mode)
+    masses = init_masses(labels)
+    vitesses = init_velocities(masses, k_b_t, rng)
+    return positions, vitesses, masses, labels
 
 
 def reflect_walls(positions, vitesses, L):
@@ -429,8 +463,6 @@ def temperature(masses, vitesses):
 
 if __name__ == "__main__":
     from config import SEED, L as L_BOITE, N_A, N_B, K_B_T, DT_GAZ
-    from particles import init_particles
-
     rng = np.random.default_rng(SEED)
 
     # Test 1 — masses : A -> M_A, B -> M_B, C -> M_A + M_B

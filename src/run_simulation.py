@@ -7,6 +7,7 @@ Lancement depuis la racine du dépôt :
     python src/run_simulation.py --diffusion     # écart à l'action de masse en fonction de D
     python src/run_simulation.py --couche2       # réactifs séparés : profils de concentration (issue #11)
     python src/run_simulation.py --gaz           # modèle 2 (gaz avec chocs élastiques) : réaction, C(t)
+    python src/run_simulation.py --gaz separe    # modèle 2, réactifs séparés vs mélangés, profils
     python src/run_simulation.py --animation separe [--pas 25000] [--video fichier.mp4]
                                                  # animation en direct (ou enregistrée en vidéo)
 """
@@ -20,12 +21,13 @@ import numpy as np
 
 from analysis import (plot_snapshot, plot_populations, plot_convergence_dt, plot_convergence_n, plot_diffusion,
                       count_species, relative_gaps, save_populations, load_populations, save_table,
-                      compute_density_profile, plot_density_profiles)
+                      compute_density_profile, plot_density_profiles, plot_c_comparison)
 from config import (SEED, L, L_SEPARE, N_A, N_B, N_A_SEPARE, N_B_SEPARE, N_STEPS_SEPARE, PAS_PROFIL, N_BINS, D, DT, N_STEPS, R_C, P, A, B, C, NOMS_ESPECES,
                     COULEURS_ESPECES, PAS_PAR_IMAGE,
                     FACTEURS_DT, N_RUNS_DT, N_TOTAUX, N_RUNS_N, VALEURS_D, N_TOTAL_D, N_RUNS_D,
-                    FACTEURS_P, VALEURS_D_P, K_B_T, M_A, M_B, DT_GAZ, RAYON_PARTICULE, P_GAZ, N_STEPS_GAZ)
-from gaz import init_masses, init_velocities, step_gaz_reaction, kinetic_energy
+                    FACTEURS_P, VALEURS_D_P, K_B_T, M_A, M_B, DT_GAZ, RAYON_PARTICULE, P_GAZ, N_STEPS_GAZ,
+                    N_STEPS_GAZ_SEPARE)
+from gaz import init_gaz, step_gaz_reaction, kinetic_energy
 from particles import init_particles, step
 from reactions import reaction_step
 from scipy.integrate import solve_ivp
@@ -437,7 +439,8 @@ def check_layer2():
     return centres, instants, profils
 
 
-def run_simulation_gaz(n_steps, positions, vitesses, masses, labels, dt, L, rayon, r_action, p, rng):
+def run_simulation_gaz(n_steps, positions, vitesses, masses, labels, dt, L, rayon, r_action, p, rng,
+                       save_every=None):
     """
     Fait évoluer le modèle gaz (gaz.py) pendant n_steps pas : à chaque pas, réaction A + B → C,
     puis mouvement balistique, chocs élastiques et parois.
@@ -459,6 +462,8 @@ def run_simulation_gaz(n_steps, positions, vitesses, masses, labels, dt, L, rayo
         Probabilité de réaction par pas d'une paire A-B à distance < r_action.
     rng : numpy.random.Generator
         Générateur aléatoire.
+    save_every : int ou None
+        Si renseigné, positions et espèces sont enregistrées tous les save_every pas (et à t = 0).
 
     Retour
     ------
@@ -474,6 +479,8 @@ def run_simulation_gaz(n_steps, positions, vitesses, masses, labels, dt, L, rayo
         Énergie cinétique totale (u·µm²/s²).
     energie_dissipee : ndarray (n_steps + 1,)
         Énergie cinétique perdue par les réactions depuis t = 0, cumulée (u·µm²/s²).
+    historique : list de tuples (n, positions, labels)
+        États enregistrés (n : numéro du pas), liste vide si save_every est None.
     """
     comptages = np.zeros((n_steps + 1, 3), dtype=int)
     k_b_t_ab = np.zeros(n_steps + 1)
@@ -489,12 +496,15 @@ def run_simulation_gaz(n_steps, positions, vitesses, masses, labels, dt, L, rayo
         energie[n] = kinetic_energy(masses, vitesses)
 
     mesurer(0)
+    historique = [(0, positions.copy(), labels.copy())] if save_every else []
     for n in range(1, n_steps + 1):
         positions, vitesses, masses, labels, _, e_diss = step_gaz_reaction(
             positions, vitesses, masses, labels, dt, L, rayon, r_action, p, rng)
         energie_dissipee[n] = energie_dissipee[n - 1] + e_diss
         mesurer(n)
-    return (positions, vitesses, masses, labels), comptages, k_b_t_ab, energie, energie_dissipee
+        if save_every and n % save_every == 0:
+            historique.append((n, positions.copy(), labels.copy()))
+    return (positions, vitesses, masses, labels), comptages, k_b_t_ab, energie, energie_dissipee, historique
 
 
 def check_gaz():
@@ -505,13 +515,11 @@ def check_gaz():
     Écrit resultats/populations_gaz.csv, resultats/energie_gaz.csv et figures/tmp_populations_gaz.png.
     """
     rng = np.random.default_rng(SEED)
-    positions, labels = init_particles(N_A, N_B, L, rng)
-    masses = init_masses(labels)
-    vitesses = init_velocities(masses, K_B_T, rng)
+    positions, vitesses, masses, labels = init_gaz(N_A, N_B, L, K_B_T, rng)
     masse_totale = masses.sum()
 
     debut = time.perf_counter()
-    (pos, _, mas, _), comptages, k_b_t_ab, energie, e_diss = run_simulation_gaz(
+    (pos, _, mas, _), comptages, k_b_t_ab, energie, e_diss, _ = run_simulation_gaz(
         N_STEPS_GAZ, positions, vitesses, masses, labels, DT_GAZ, L, RAYON_PARTICULE, R_C, P_GAZ, rng)
     t = np.arange(N_STEPS_GAZ + 1) * DT_GAZ
     n_a, n_b, n_c = comptages[:, A], comptages[:, B], comptages[:, C]
@@ -581,6 +589,80 @@ def check_gaz():
     print(f"Figure enregistrée : {chemin}")
 
 
+def check_gaz_separe():
+    """
+    Modèle gaz, réactifs séparés (A à gauche, B à droite) comparés à réactifs mélangés, dans la
+    même boîte L_SEPARE et avec les mêmes nombres N_A_SEPARE, N_B_SEPARE (comme la couche 2).
+    Seule la position initiale change : on isole ainsi l'effet de la condition initiale sur C(t).
+
+    Écrit resultats/populations_gaz_separe.csv, resultats/populations_gaz_melange_rect.csv,
+    figures/tmp_comparaison_C_gaz.png et figures/tmp_profils_gaz_separe.png.
+    """
+    lx, ly = L_SEPARE
+    aire = lx * ly  # µm²
+    t = np.arange(N_STEPS_GAZ_SEPARE + 1) * DT_GAZ
+    params = {"modèle": "gaz", "N_A": N_A_SEPARE, "N_B": N_B_SEPARE, "L": f"{lx:g} x {ly:g} µm",
+              "k_B·T": f"{K_B_T:g} u·µm²/s²", "a": f"{RAYON_PARTICULE:g} µm", "R_action": f"{R_C:g} µm",
+              "p": P_GAZ, "dt": f"{DT_GAZ:g} s", "SEED": SEED}
+    resultats = {}
+    for mode, nom_csv in (("uniforme", "populations_gaz_melange_rect"), ("separe", "populations_gaz_separe")):
+        rng = np.random.default_rng(SEED)  # même graine : seules les positions initiales diffèrent
+        positions, vitesses, masses, labels = init_gaz(N_A_SEPARE, N_B_SEPARE, L_SEPARE, K_B_T, rng, mode=mode)
+        debut = time.perf_counter()
+        (pos, _, _, _), comptages, _, energie, e_diss, historique = run_simulation_gaz(
+            N_STEPS_GAZ_SEPARE, positions, vitesses, masses, labels, DT_GAZ, L_SEPARE, RAYON_PARTICULE, R_C,
+            P_GAZ, rng, save_every=PAS_PROFIL)
+        n_a, n_b, n_c = comptages[:, A], comptages[:, B], comptages[:, C]
+        print(f"Gaz, réactifs {mode} : {N_STEPS_GAZ_SEPARE} pas ({t[-1]:g} s simulées) en "
+              f"{time.perf_counter() - debut:.1f} s")
+        for n in (0, 1, 100, 1000, N_STEPS_GAZ_SEPARE):
+            print(f"  t = {t[n]:5.2f} s : A = {n_a[n]}, B = {n_b[n]}, C = {n_c[n]}")
+
+        # Contrôles : confinement, conservation de la matière, bilan d'énergie
+        n_hors = np.sum((pos < 0) | (pos > np.array(L_SEPARE)))
+        ecart_matiere = max(np.max(np.abs(n_a + n_c - N_A_SEPARE)), np.max(np.abs(n_b + n_c - N_B_SEPARE)))
+        bilan = np.max(np.abs(energie + e_diss - energie[0])) / energie[0]
+        print(f"  contrôles : {n_hors} coordonnée(s) hors de la boîte, écart de matière {ecart_matiere}, "
+              f"bilan d'énergie {bilan:.1e}")
+        assert n_hors == 0 and ecart_matiere == 0 and bilan < 1e-10
+
+        # save_populations divise par L² pour les concentrations : L = sqrt(Lx·Ly) donne N / (Lx·Ly)
+        chemin = save_populations(nom_csv, t, comptages, np.sqrt(aire), params | {"init": mode})
+        print(f"  Populations enregistrées : {chemin}")
+        resultats[mode] = (comptages, historique)
+
+    # Réactifs séparés : au départ, aucune paire A-B n'est à distance < R_action, sauf de part et
+    # d'autre de la ligne x = Lx/2 : le 1er pas ne fait presque aucune réaction (contrairement au mélange)
+    n_c_melange, n_c_separe = resultats["uniforme"][0][:, C], resultats["separe"][0][:, C]
+    print(f"Réactions au 1er pas : {n_c_melange[1]} (mélangés), {n_c_separe[1]} (séparés)")
+    for t_cible in (1.0, 10.0, t[-1]):
+        n = int(round(t_cible / DT_GAZ))
+        print(f"  t = {t_cible:4g} s : N_C mélangés = {n_c_melange[n]}, séparés = {n_c_separe[n]} "
+              f"(rapport {n_c_separe[n] / n_c_melange[n]:.2f})")
+    chemin = plot_c_comparison(t, {"réactifs mélangés": n_c_melange, "réactifs séparés": n_c_separe},
+                               params=params, nom="tmp_comparaison_C_gaz")
+    print(f"Figure enregistrée : {chemin}")
+
+    # Profils de concentration le long de x (réactifs séparés) : C se forme à l'interface x = Lx/2
+    historique = resultats["separe"][1]
+    profils = [compute_density_profile(pos, lab, N_BINS, L_SEPARE) for _, pos, lab in historique]
+    centres = profils[0][0]
+    aire_tranche = lx / N_BINS * ly  # µm²
+    ecart = max(np.max(np.abs(np.rint(p.sum(axis=0) * aire_tranche) - resultats["separe"][0][n]))
+                for (_, p), (n, _, _) in zip(profils, historique))
+    print(f"Profils : {len(profils)} instants, écart maximal entre profil intégré et effectifs = {ecart:g}")
+    assert ecart == 0
+    for (n, _, _), (_, p) in zip(historique, profils):
+        if n in (PAS_PROFIL, 2000, N_STEPS_GAZ_SEPARE):
+            j = np.argmax(p[:, C])
+            print(f"  t = {n * DT_GAZ:4g} s : [C] maximal = {p[j, C]:.4f} µm⁻² en x = {centres[j]:g} µm")
+    instants = [n * DT_GAZ for n, _, _ in historique]
+    choisis = [instants.index(ti) for ti in (0.0, 5.0, 20.0, t[-1])]
+    chemin = plot_density_profiles(centres, [profils[k][1] for k in choisis], [instants[k] for k in choisis],
+                                   params=params | {"init": "séparée"}, nom="tmp_profils_gaz_separe")
+    print(f"Figure enregistrée : {chemin}")
+
+
 def animate(mode, n_steps, video=None):
     """
     Anime la simulation de référence : la simulation avance pendant l'affichage, PAS_PAR_IMAGE pas par image.
@@ -646,8 +728,10 @@ if __name__ == "__main__":
                              "(une vingtaine de minutes)")
     parser.add_argument("--couche2", action="store_true",
                         help="simulation de référence de la couche 2 (réactifs séparés) et profils de concentration")
-    parser.add_argument("--gaz", action="store_true",
-                        help="simulation de référence du modèle 2 (gaz avec chocs élastiques) et export de C(t)")
+    parser.add_argument("--gaz", nargs="?", const="uniforme", choices=("uniforme", "separe"),
+                        help="modèle 2 (gaz avec chocs élastiques) : « uniforme » (défaut) = réactifs mélangés, "
+                             "comparaison à la théorie des collisions ; « separe » = réactifs séparés comparés "
+                             "aux réactifs mélangés dans la même boîte, profils de concentration")
     parser.add_argument("--animation", choices=("uniforme", "separe"),
                         help="anime la simulation en direct, avec A et B mélangés ou séparés")
     parser.add_argument("--pas", type=int, default=N_STEPS,
@@ -659,8 +743,10 @@ if __name__ == "__main__":
         animate(arguments.animation, arguments.pas, arguments.video)
     elif arguments.couche2:
         check_layer2()
-    elif arguments.gaz:
+    elif arguments.gaz == "uniforme":
         check_gaz()
+    elif arguments.gaz == "separe":
+        check_gaz_separe()
     elif arguments.convergence:
         convergence_study()
     elif arguments.diffusion:
