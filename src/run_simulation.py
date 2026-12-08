@@ -26,12 +26,13 @@ import numpy as np
 from analysis import (plot_snapshot, plot_populations, plot_convergence_dt, plot_convergence_n, plot_diffusion,
                       count_species, relative_gaps, save_populations, load_populations, save_table,
                       compute_density_profile, plot_density_profiles, plot_c_comparison, plot_msd,
-                      fit_rate_constant)
+                      fit_rate_constant, plot_growth_exponent)
 from config import (SEED, L, L_SEPARE, N_A, N_B, N_A_SEPARE, N_B_SEPARE, N_STEPS_SEPARE, PAS_PROFIL, N_BINS, D, DT, N_STEPS, R_C, P, A, B, C, NOMS_ESPECES,
                     COULEURS_ESPECES, PAS_PAR_IMAGE,
                     FACTEURS_DT, N_RUNS_DT, N_TOTAUX, N_RUNS_N, VALEURS_D, N_TOTAL_D, N_RUNS_D,
                     FACTEURS_P, VALEURS_D_P, K_B_T, M_A, M_B, DT_GAZ, RAYON_PARTICULE, P_GAZ, N_STEPS_GAZ,
-                    N_STEPS_GAZ_SEPARE, N_MSD, DUREE_MSD, P_COMPARAISON, N_RUNS_COMPARAISON)
+                    N_STEPS_GAZ_SEPARE, N_MSD, DUREE_MSD, P_COMPARAISON, N_RUNS_COMPARAISON,
+                    L_LONG, N_A_LONG, N_B_LONG, N_STEPS_LONG, N_RUNS_LONG, FENETRES_ALPHA)
 from gaz import init_gaz, init_masses, init_velocities, step_gaz_chocs, step_gaz_reaction, kinetic_energy
 from particles import init_particles, step
 from reactions import reaction_step
@@ -752,9 +753,12 @@ def compare_models():
     2. Réactifs séparés (boîte L_SEPARE, p = P_GAZ) : N_C(t) des deux modèles. Pour des réactifs
        séparés qui diffusent, la production totale de C croît comme sqrt(t) (Gálfi & Rácz, 1988) :
        on ajuste l'exposant α de N_C ∝ t^α par une droite en échelle log-log.
+    3. Réactifs séparés aux temps longs (boîte allongée L_LONG, 150 s) : α ajusté sur des fenêtres
+       successives (FENETRES_ALPHA), pour voir si celui du gaz tend vers 1/2.
 
-    Écrit resultats/diffusion_gaz.csv, resultats/comparaison_modeles.csv et les figures
-    figures/tmp_msd_gaz.png, figures/tmp_comparaison_modeles_*.png.
+    Écrit resultats/diffusion_gaz.csv, resultats/comparaison_modeles.csv, resultats/exposant_separes.csv
+    et les figures figures/tmp_msd_gaz.png, figures/tmp_comparaison_modeles_*.png,
+    figures/tmp_exposant_separes.png.
     """
     rng = np.random.default_rng(SEED)
     debut = time.perf_counter()
@@ -827,6 +831,39 @@ def compare_models():
     chemin = plot_c_comparison(t, {m: c[:, :, C].mean(axis=0) for m, c in resultats.items()},
                                params=params, nom="tmp_comparaison_modeles_separes",
                                titre="Production de C : modèle brownien vs modèle gaz, réactifs séparés")
+    print(f"  Figure enregistrée : {chemin}")
+
+    # 3. Exposant aux temps longs : boîte allongée L_LONG (mêmes concentrations que la couche 2), pour que
+    # l'épuisement de B et les parois n'interviennent pas. α est ajusté sur chaque fenêtre de FENETRES_ALPHA
+    # (fenêtres doublant de durée) : on suit ainsi son évolution au cours du temps. Le brownien sert de
+    # témoin : il doit rester près de 1/2. Même densité qu'en 2, donc même D_eff.
+    lx_l, ly_l = L_LONG
+    t = np.arange(N_STEPS_LONG + 1) * DT
+    resultats = run_both_models(N_A_LONG, N_B_LONG, L_LONG, "separe", d_eff["séparés"], P_GAZ,
+                                N_STEPS_LONG, N_RUNS_LONG, rng)
+    print(f"Réactifs séparés, boîte allongée {lx_l:g} x {ly_l:g} µm, N_A = {N_A_LONG}, N_B = {N_B_LONG}, "
+          f"{t[-1]:g} s, {N_RUNS_LONG} simulations par modèle : exposant local α sur chaque fenêtre")
+    alphas, lignes_alpha = {}, []
+    for modele, comptages in resultats.items():
+        n_c = comptages[:, :, C].mean(axis=0)
+        alphas[modele] = []
+        for t1, t2 in FENETRES_ALPHA:
+            m = (t >= t1) & (t <= t2)
+            alphas[modele].append(np.polyfit(np.log(t[m]), np.log(n_c[m]), 1)[0])
+        consommes = 1 - comptages[:, -1, B].mean() / N_B_LONG
+        print(f"  {modele:8s} : " + "  ".join(f"[{t1:g}, {t2:g}] s : {a:.2f}"
+                                              for (t1, t2), a in zip(FENETRES_ALPHA, alphas[modele])))
+        print(f"             N_C(10 / 50 / {t[-1]:g} s) = {n_c[1000]:.0f} / {n_c[5000]:.0f} / {n_c[-1]:.0f}, "
+              f"B consommés à la fin : {consommes:.0%}")
+    for (t1, t2), a_b, a_g in zip(FENETRES_ALPHA, alphas["brownien"], alphas["gaz"]):
+        lignes_alpha.append([t1, t2, a_b, a_g])
+    params_long = {"N_A": N_A_LONG, "N_B": N_B_LONG, "L": f"{lx_l:g} x {ly_l:g} µm", "R_c": f"{R_C:g} µm",
+                   "p": P_GAZ, "dt": f"{DT:g} s", "D_brownien": f"{d_eff['séparés']:.1f} µm²/s",
+                   "simulations": N_RUNS_LONG, "SEED": SEED}
+    chemin = save_table("exposant_separes", ["t1 (s)", "t2 (s)", "alpha brownien", "alpha gaz"],
+                        lignes_alpha, params_long)
+    print(f"  Tableau enregistré : {chemin}")
+    chemin = plot_growth_exponent(FENETRES_ALPHA, alphas, params_long, nom="tmp_exposant_separes")
     print(f"  Figure enregistrée : {chemin}")
 
     chemin = save_table("comparaison_modeles", ["init", "p", "modele", "k ajuste (um2/s)", "incertitude k",

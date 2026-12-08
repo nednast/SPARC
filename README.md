@@ -272,10 +272,11 @@ Comparaison du modèle brownien et du modèle gaz :
 python src/run_simulation.py --comparaison
 ```
 
-- mesure D_eff du gaz à 0.1 µm⁻² (réactifs mélangés) et à 0.0375 µm⁻² (réactifs séparés) : 10 000 particules, 10 s ; figure `figures/tmp_msd_gaz.png` ;
+- mesure D_eff du gaz à 0.1 µm⁻² (réactifs mélangés) et à 0.0375 µm⁻² (réactifs séparés) : 10 000 particules, 30 s, pente de ⟨r²⟩ sur la 2e moitié ; figure `figures/tmp_msd_gaz.png` ;
 - réactifs mélangés, p = 0.001 (5000 pas) et p = 1 (300 pas) : 5 simulations par modèle ; k ajusté sur chaque simulation par une droite 1/N_A = 1/N_A(0) + (k/L²)·t (`analysis.fit_rate_constant`), comparé à la théorie de chaque modèle ;
 - réactifs séparés, p = 1, 50 s : N_C(t) des deux modèles et exposant α de N_C ∝ t^α, ajusté entre 2 et 20 s ;
-- écrit `resultats/diffusion_gaz.csv`, `resultats/comparaison_modeles.csv` et `figures/tmp_comparaison_modeles_*.png`. Paramètres dans `src/config.py` (`N_MSD`, `DUREE_MSD`, `P_COMPARAISON`, `N_RUNS_COMPARAISON`).
+- réactifs séparés aux temps longs : boîte allongée 1200 × 100 µm (N_A = 3000, N_B = 1500, mêmes concentrations que la couche 2, pour que ni l'épuisement de B ni les parois n'interviennent), 150 s, 2 simulations par modèle ; exposant local α ajusté sur des fenêtres qui doublent de durée (1–2 s, 2–4 s, …, 64–128 s, 75–150 s) ;
+- écrit `resultats/diffusion_gaz.csv`, `resultats/comparaison_modeles.csv`, `resultats/exposant_separes.csv`, `figures/tmp_comparaison_modeles_*.png` et `figures/tmp_exposant_separes.png`. Paramètres dans `src/config.py` (`N_MSD`, `DUREE_MSD`, `P_COMPARAISON`, `N_RUNS_COMPARAISON`, `L_LONG`, `N_A_LONG`, `N_B_LONG`, `N_STEPS_LONG`, `N_RUNS_LONG`, `FENETRES_ALPHA`).
 
 Animation en temps réel du modèle gaz, ou des deux modèles côte à côte :
 
@@ -288,7 +289,7 @@ python src/run_simulation.py --animation separe --modele les-deux --pas 5000 --v
 
 - `--modele` : `brownien` (défaut, comportement d'origine), `gaz` ou `les-deux`. Avec `les-deux`, les deux modèles partent des **mêmes positions initiales**, avec les mêmes r_c, p et dt : côte à côte pour la boîte carrée, l'un au-dessus de l'autre pour la boîte 300 × 100 µm ;
 - `--p` : probabilité de réaction par pas. Défaut : 0.001 pour le brownien seul, 1 pour le gaz et pour les deux modèles ;
-- `--D` : coefficient de diffusion du modèle brownien (µm²/s). Avec `les-deux`, il vaut par défaut le D_eff du gaz, mesuré à la même densité avant l'ouverture de la fenêtre (environ 5 s d'attente) ; `--D 28.3` (boîte carrée) ou `--D 79.5` (boîte 300 × 100 µm) évite cette mesure.
+- `--D` : coefficient de diffusion du modèle brownien (µm²/s). Avec `les-deux`, il vaut par défaut le D_eff du gaz, mesuré à la même densité avant l'ouverture de la fenêtre (environ 5 s d'attente) ; `--D 30` (boîte carrée) ou `--D 83` (boîte 300 × 100 µm) évite cette mesure.
 
 *(à compléter : options de ligne de commande, choix de la couche à simuler, scripts de génération de chaque figure)*
 
@@ -309,7 +310,7 @@ python src/run_simulation.py --animation separe --modele les-deux --pas 5000 --v
 | Tests du modèle gaz (`python src/gaz.py`) | dont 5000 pas avec chocs, N = 1000 | ≈ 5 s, mesuré sous Windows 11, Python 3.13, Intel Core Ultra 5 235 |
 | Modèle gaz, réactifs mélangés (`--gaz`) | N_A = N_B = 500, 300 pas | ≈ 0.2 s, même machine |
 | Modèle gaz, réactifs séparés et mélangés (`--gaz separe`) | N_A = 750, N_B = 375, 2 × 5000 pas | ≈ 6 s, même machine |
-| Comparaison brownien / gaz (`--comparaison`) | mesures de D_eff (N = 10 000) puis 3 cas × 2 modèles × 5 simulations | ≈ 62 s, même machine |
+| Comparaison brownien / gaz (`--comparaison`) | 2 mesures de D_eff (N = 10 000, 30 s), 3 cas × 2 modèles × 5 simulations, puis boîte allongée (N = 4500, 15 000 pas) × 2 modèles × 2 simulations | ≈ 4 min (242 s), même machine |
 
 Temps mesurés sous Windows 11, Python 3.14 *(à compléter : processeur de la machine)*, avec l'ancienne détection naïve des collisions, dont le coût par pas croît comme N_A × N_B. Depuis, `detect_collisions` utilise une grille de cellules de côté r_c (coût à peu près proportionnel à N) et donne exactement les mêmes paires : les résultats sont inchangés, les durées sont plus courtes *(à re-mesurer)*.
 
@@ -353,7 +354,7 @@ Paramètres du modèle 2 (gaz). La masse est en unités réduites u (1 u = masse
 | dt | pas de temps (déplacement moyen par pas ≈ 0.13 µm, petit devant 2a) | s | 0.01 |
 | n_steps | pas de la simulation de référence (mélangés / séparés) | — | 300 (3 s) / 5000 (50 s) |
 | k | p = 1 : 2·R·√(π·k_B·T/(2μ)) ; p petit : p·π·(R² − 4a²)/dt | µm²/s | 70.9 ; 0.942 pour p = 0.001 |
-| D_eff | coefficient de diffusion effectif mesuré, à 0.1 / 0.0375 µm⁻² | µm²/s | 28.3 / 79.5 |
+| D_eff | coefficient de diffusion effectif mesuré, à 0.1 / 0.0375 µm⁻² (± 5 % d'une mesure à l'autre, voir section 9) | µm²/s | 30.0 / 82.7 |
 
 ---
 
@@ -372,8 +373,9 @@ Paramètres du modèle 2 (gaz). La masse est en unités réduites u (1 u = masse
 | *(à numéroter)* | Modèle gaz : N_C(t), réactifs mélangés vs séparés (brouillon `tmp_comparaison_C_gaz.png`) | `python src/run_simulation.py --gaz separe` | N_A = 750, N_B = 375, 300 × 100 µm, k_B·T = 100 u·µm²/s², a = 0.5 µm, R_action = 2 µm, p = 1, dt = 0.01 s, 5000 pas, SEED = 42 |
 | *(à numéroter)* | Modèle gaz : profils de concentration, réactifs séparés (brouillon `tmp_profils_gaz_separe.png`) | `python src/run_simulation.py --gaz separe` | mêmes paramètres, tranches de 5 µm, t = 0 / 5 / 20 / 50 s |
 | *(à numéroter)* | Déplacement quadratique moyen du gaz, mesure de D_eff (brouillon `tmp_msd_gaz.png`) | `python src/run_simulation.py --comparaison` | N = 10 000, densités 0.1 et 0.0375 µm⁻², k_B·T = 100 u·µm²/s², a = 0.5 µm, dt = 0.01 s, 10 s après 2 s de mise en équilibre, SEED = 42 |
-| *(à numéroter)* | Brownien vs gaz, réactifs mélangés (brouillons `tmp_comparaison_modeles_melanges_p=0.001.png`, `…_p=1.png`) | `python src/run_simulation.py --comparaison` | N_A = N_B = 500, L = 100 µm, r_c = 2 µm, dt = 0.01 s, D_brownien = D_eff = 28.3 µm²/s, p = 0.001 (50 s) et p = 1 (3 s), moyenne de 5 simulations par modèle, SEED = 42 |
-| *(à numéroter)* | Brownien vs gaz, réactifs séparés (brouillon `tmp_comparaison_modeles_separes.png`) | `python src/run_simulation.py --comparaison` | N_A = 750, N_B = 375, 300 × 100 µm, r_c = 2 µm, p = 1, dt = 0.01 s, D_brownien = D_eff = 79.5 µm²/s, 50 s, moyenne de 5 simulations par modèle, SEED = 42 |
+| *(à numéroter)* | Brownien vs gaz, réactifs mélangés (brouillons `tmp_comparaison_modeles_melanges_p=0.001.png`, `…_p=1.png`) | `python src/run_simulation.py --comparaison` | N_A = N_B = 500, L = 100 µm, r_c = 2 µm, dt = 0.01 s, D_brownien = D_eff = 30.0 µm²/s, p = 0.001 (50 s) et p = 1 (3 s), moyenne de 5 simulations par modèle, SEED = 42 |
+| *(à numéroter)* | Brownien vs gaz, réactifs séparés (brouillon `tmp_comparaison_modeles_separes.png`) | `python src/run_simulation.py --comparaison` | N_A = 750, N_B = 375, 300 × 100 µm, r_c = 2 µm, p = 1, dt = 0.01 s, D_brownien = D_eff = 82.7 µm²/s, 50 s, moyenne de 5 simulations par modèle, SEED = 42 |
+| *(à numéroter)* | Exposant local α de N_C ∝ t^α, réactifs séparés (brouillon `tmp_exposant_separes.png`) | `python src/run_simulation.py --comparaison` | N_A = 3000, N_B = 1500, 1200 × 100 µm, r_c = 2 µm, p = 1, dt = 0.01 s, D_brownien = D_eff = 82.7 µm²/s, 150 s, moyenne de 2 simulations par modèle, fenêtres de 1–2 s à 75–150 s, SEED = 42 |
 | … | | | |
 
 Les figures du modèle gaz sont encore des brouillons (`tmp_*`, ignorés par git) : à renommer en `fig_*` dans le code une fois choisies pour le rapport.
@@ -470,26 +472,34 @@ Observations (`--gaz`, p = 1) :
 
 ### Comparaison brownien / gaz
 
-`python src/run_simulation.py --comparaison`, 5 simulations par modèle et par cas. D du brownien = D_eff mesuré du gaz : 28.3 µm²/s à 0.1 µm⁻², 79.5 µm²/s à 0.0375 µm⁻².
+`python src/run_simulation.py --comparaison`, 5 simulations par modèle et par cas. D du brownien = D_eff mesuré du gaz (30 s de mesure) : 30.0 µm²/s à 0.1 µm⁻², 82.7 µm²/s à 0.0375 µm⁻².
 
 | Cas | Modèle | k ajusté (µm²/s) | Théorie (µm²/s) | Rapport |
 |---|---|---|---|---|
-| Mélangés, p = 0.001 | brownien | 1.20 ± 0.04 | 1.24 (p·π·r_c²/dt × bord) | 0.97 |
-| | gaz | 0.942 ± 0.022 | 0.927 (p·π·(R² − 4a²)/dt × bord) | 1.02 |
-| Mélangés, p = 1 | brownien | 84 ± 19 | pas de formule (limité par la diffusion) | — |
-| | gaz | 45 ± 3 | 70.9 (théorie des collisions à T initiale) | 0.64 |
+| Mélangés, p = 0.001 | brownien | 1.27 ± 0.05 | 1.24 (p·π·r_c²/dt × bord) | 1.03 |
+| | gaz | 0.961 ± 0.034 | 0.927 (p·π·(R² − 4a²)/dt × bord) | 1.04 |
+| Mélangés, p = 1 | brownien | 82 ± 12 | pas de formule (limité par la diffusion) | — |
+| | gaz | 42.5 ± 2.1 | 70.9 (théorie des collisions à T initiale) | 0.60 |
 
-| Réactifs séparés, p = 1 | N_C(1 s) | N_C(10 s) | N_C(50 s) | Exposant α (N_C ∝ t^α, 2 à 20 s) |
+| Réactifs séparés (300 × 100 µm), p = 1 | N_C(1 s) | N_C(10 s) | N_C(50 s) | Exposant α (N_C ∝ t^α, 2 à 20 s) |
 |---|---|---|---|---|
-| brownien | 33 | 104 | 243 | 0.52 |
-| gaz | 11 | 110 | 293 | 0.82 |
+| brownien | 35 | 106 | 243 | 0.50 |
+| gaz | 12 | 114 | 294 | 0.78 |
 
-- **Régime limité par la réaction (p petit) :** chaque modèle suit sa propre loi d'action de masse à 3 % près. Le gaz réagit 22 % moins vite que le brownien, comme prévu : seule la couronne 2a < d < R peut réagir, soit (R² − 4a²)/R² = 3/4 de la surface.
+Exposant local α aux temps longs : boîte allongée 1200 × 100 µm, N_A = 3000, N_B = 1500, 150 s, moyenne de 2 simulations par modèle. À la fin, 29 % (brownien) et 40 % (gaz) des B sont consommés, et √(4·D_eff·t) ≈ 220 µm reste loin des parois (600 µm du centre).
+
+| Fenêtre (s) | 1–2 | 2–4 | 4–8 | 8–16 | 16–32 | 32–64 | 64–128 | 75–150 |
+|---|---|---|---|---|---|---|---|---|
+| α brownien | 0.63 | 0.59 | 0.45 | 0.57 | 0.47 | 0.56 | 0.52 | 0.50 |
+| α gaz | 1.26 | 0.88 | 0.78 | 0.72 | 0.62 | 0.62 | 0.58 | 0.54 |
+
+- **Régime limité par la réaction (p petit) :** chaque modèle suit sa propre loi d'action de masse à 4 % près. Le gaz réagit 24 % moins vite que le brownien (rapport 0.76), comme prévu : seule la couronne 2a < d < R peut réagir, soit (R² − 4a²)/R² = 3/4 de la surface.
 - **Régime limité par le transport (p = 1) :** les deux modèles s'écartent de la loi d'action de masse à k constant (diffusion pour le brownien ; refroidissement et anti-corrélations A-B pour le gaz). Ce k ajusté est une moyenne sur une courbe qui n'est pas une droite.
-- **Réactifs séparés :** le brownien retrouve N_C ∝ √t (α = 0.52), cohérent avec Gálfi et Rácz. Pour le gaz, α = 0.82 sur la même fenêtre. Hypothèse *(à vérifier)* : jusqu'à environ 10 µm (libre parcours moyen), le mouvement est encore balistique et non diffusif. Si c'est le cas, α devrait tendre vers 0.5 sur une fenêtre plus tardive.
-- **Limites :** D_eff à 0.0375 µm⁻² n'est pas tout à fait stabilisé au bout de 10 s (⟨r²⟩ encore un peu courbé) ; D_eff est mesuré sans réaction, alors que la réaction refroidit le gaz et crée des C plus lourds ; 5 simulations seulement (± 23 % sur k du brownien à p = 1).
+- **Réactifs séparés :** le brownien suit N_C ∝ √t dès les premières secondes, cohérent avec Gálfi et Rácz. Ses valeurs de α oscillent entre 0.45 et 0.63 d'une fenêtre à l'autre, ce qui donne une idée du bruit statistique (± 0.07 environ). Celui du gaz part de 1.26 (régime balistique au tout début : N_C ∝ t ou plus vite) et **décroît régulièrement vers 1/2** : 0.54 sur la dernière fenêtre, dans la dispersion du brownien. Le gaz rejoint donc la loi diffusive aux temps longs, mais lentement : il faut environ 100 s, alors que le temps moyen entre deux chocs n'est que d'environ 1 s. Cette lenteur n'est pas expliquée par le seul passage du balistique au diffusif *(pistes non vérifiées : refroidissement local à l'interface, accumulation de C plus lourds, densité différente du côté A et du côté B)*.
+- **Incertitude sur D_eff :** à 0.0375 µm⁻², une mesure sur 10 s donnait 79.5 µm²/s, deux mesures sur 30 s avec des tirages différents donnent 78.1 et 82.7 µm²/s (pentes locales stables entre 5 et 30 s, 77 à 79 µm²/s dans l'une d'elles) : D_eff est connu à environ ± 5 %.
+- **Limites :** D_eff est mesuré sans réaction, alors que la réaction refroidit le gaz et crée des C plus lourds ; 5 simulations seulement (± 15 % sur k du brownien à p = 1), 2 pour l'exposant aux temps longs.
 
-Données brutes : `resultats/comparaison_modeles.csv`, `resultats/diffusion_gaz.csv`.
+Données brutes : `resultats/comparaison_modeles.csv`, `resultats/diffusion_gaz.csv`, `resultats/exposant_separes.csv`.
 
 ---
 

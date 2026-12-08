@@ -554,6 +554,46 @@ def plot_msd(courbes, params=None, nom=None):
     return _enregistrer(fig, nom, "msd")
 
 
+def plot_growth_exponent(fenetres, alphas, params=None, nom=None):
+    """
+    Trace l'exposant local α de N_C ∝ t^α en fonction du temps, pour plusieurs modèles,
+    avec la valeur 1/2 attendue pour des réactifs séparés qui diffusent (Gálfi et Rácz, 1988).
+
+    Paramètres
+    ----------
+    fenetres : sequence de (t1, t2)
+        Fenêtres de temps (s) sur lesquelles α a été ajusté ; chaque point est placé au
+        milieu logarithmique sqrt(t1·t2).
+    alphas : dict {str: sequence de float}
+        Pour chaque modèle (légende), α sur chaque fenêtre.
+    params : dict ou None
+        Paramètres de simulation à afficher sous le titre.
+    nom : str ou None
+        Nom du fichier (sans extension) dans figures/. Par défaut, brouillon horodaté
+        « tmp_exposant_<date>-<heure>-<microsecondes> ».
+
+    Retour
+    ------
+    pathlib.Path
+        Chemin du fichier PNG enregistré.
+    """
+    milieux = [np.sqrt(t1 * t2) for t1, t2 in fenetres]
+    fig, ax = plt.subplots(figsize=(7.5, 5))
+    for (legende, valeurs), marqueur in zip(alphas.items(), ("o", "s", "^", "D")):
+        ax.plot(milieux, valeurs, marker=marqueur, lw=1.5, label=legende)
+    ax.axhline(0.5, color="black", ls="--", lw=1, label="1/2 (Gálfi et Rácz)")
+    ax.set_xscale("log")
+    ax.set_xlabel("t (s), milieu de la fenêtre d'ajustement")
+    ax.set_ylabel("Exposant local α  (N_C ∝ t^α)")
+    titre = f"Croissance de N_{NOMS_ESPECES[C]}, réactifs séparés"
+    if params:
+        titre += "\n" + _texte_params(params)
+    ax.set_title(titre, fontsize=9)
+    ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1))
+    ax.grid(alpha=0.3, which="both")
+    return _enregistrer(fig, nom, "exposant")
+
+
 def plot_c_comparison(t, courbes, params=None, nom=None, titre=None):
     """
     Compare l'évolution du nombre de particules C dans plusieurs simulations (par exemple
